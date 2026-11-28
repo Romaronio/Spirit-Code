@@ -21,7 +21,7 @@ function lessonDay(lesson: Assignment) {
   return lesson.created_at ? dayKey(new Date(lesson.created_at)) : null
 }
 
-function LessonCalendar({ lessons }: { lessons: Assignment[] }) {
+function LessonCalendar({ lessons, onShowAll }: { lessons: Assignment[]; onShowAll?: () => void }) {
   const navigate = useNavigate()
   const now = new Date()
   const today = dayKey(now)
@@ -74,15 +74,22 @@ function LessonCalendar({ lessons }: { lessons: Assignment[] }) {
   return (
     <section className={styles.calendar} aria-label="Календарь занятий" ref={rootRef}>
       <div className={styles.header}>
-        <button type="button" className={styles.arrow} onClick={() => shift(-1)} aria-label="Предыдущий месяц">
-          ‹
-        </button>
-        <span className={styles.month}>
-          {MONTHS[month.getMonth()]} {month.getFullYear()}
-        </span>
-        <button type="button" className={styles.arrow} onClick={() => shift(1)} aria-label="Следующий месяц">
-          ›
-        </button>
+        <div className={styles.monthControls}>
+          <button type="button" className={styles.arrow} onClick={() => shift(-1)} aria-label="Предыдущий месяц">
+            ‹
+          </button>
+          <span className={styles.month}>
+            {MONTHS[month.getMonth()]} {month.getFullYear()}
+          </span>
+          <button type="button" className={styles.arrow} onClick={() => shift(1)} aria-label="Следующий месяц">
+            ›
+          </button>
+        </div>
+        {onShowAll && (
+          <button type="button" className={styles.allButton} onClick={onShowAll}>
+            Все задания
+          </button>
+        )}
       </div>
 
       <div className={styles.grid}>

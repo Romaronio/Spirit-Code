@@ -243,25 +243,6 @@
   }
 }
 
-/* Кнопка «Посмотреть все задания» в приветствии учителя */
-.allButton {
-  align-self: flex-start;
-  min-height: 44px;
-  padding: 0 18px;
-  border: 1px solid var(--accent);
-  border-radius: 12px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.allButton:hover {
-  border-color: var(--accent-hover);
-  background: var(--accent-hover);
-}
-
 /* Окно со всеми заданиями */
 .modalBackdrop {
   position: fixed;

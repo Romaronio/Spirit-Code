@@ -24,6 +24,7 @@ function App() {
   const [user, setUser] = useState<User | null>(() => loadUser())
   const [items, setItems] = useState<Assignment[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
+  const [lastOpenedStudentId, setLastOpenedStudentId] = useState<number | null>(null)
   const [subjects, setSubjects] = useState<Subject[]>([]) // только у учителя
   const [loading, setLoading] = useState(() => loadUser() !== null)
 
@@ -117,6 +118,7 @@ function App() {
     }
     clearSession()
     setUser(null)
+    setLastOpenedStudentId(null)
     setItems([])
     setAccounts([])
     setSubjects([])
@@ -306,6 +308,12 @@ function App() {
     return <div style={{ padding: '20px', textAlign: 'center' }}>Загрузка...</div>
   }
 
+  const lessonStartOptions = user?.role === 'teacher' ? {
+    subjects: subjects.map((subject) => subject.name),
+    students: accounts.filter((account) => account.role === 'student' && account.id != null),
+    lessons: items,
+  } : undefined
+
   return (
     <Routes>
       <Route path="/" element={<AuthPage onLogin={handleLogin} />} />
@@ -319,6 +327,9 @@ function App() {
             onAdd={handleAdd}
             onDelete={handleDelete}
             accounts={accounts}
+            lastOpenedStudentId={lastOpenedStudentId}
+            onOpenStudent={setLastOpenedStudentId}
+            lessonStartOptions={lessonStartOptions}
             onAddStudent={handleAddStudent}
             onDeleteStudent={handleDeleteStudent}
             onSetSubjects={handleSetSubjects}
@@ -345,7 +356,9 @@ function App() {
           />
         }
       />
-      <Route path="/typing" element={<TypingPage user={user} onLogout={handleLogout} />} />
+      <Route path="/typing" element={
+        <TypingPage user={user} onLogout={handleLogout} lessonStartOptions={lessonStartOptions} />
+      } />
       <Route path="/student/:id" element={<StudentPage user={user} items={items} accounts={accounts} />} />
       <Route
         path="/lessons"

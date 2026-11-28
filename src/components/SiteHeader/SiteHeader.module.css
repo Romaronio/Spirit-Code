@@ -85,6 +85,10 @@
   color: var(--on-accent);
 }
 
+.startLesson {
+  cursor: pointer;
+}
+
 /* «РНО» у ученика — оранжевая, как «Тренажёр печати»; открыта — белая (.navActive) */
 .mistakesButton {
   border: 1px solid var(--accent);

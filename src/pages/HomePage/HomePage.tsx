@@ -9,6 +9,7 @@ import StreakCard from '../../components/StreakCard/StreakCard'
 import SubjectSwitcher, { type SubjectOption } from '../../components/SubjectSwitcher/SubjectSwitcher'
 import SiteHeader from '../../components/SiteHeader/SiteHeader'
 import CallsBar from '../../components/CallsBar/CallsBar'
+import type { LessonStartOptions } from '../../components/CallsBar/StartLessonDialog'
 import AssignmentForm from '../../components/AssignmentForm/AssignmentForm'
 import StudentsPanel from '../../components/StudentsPanel/StudentsPanel'
 import AnswersPanel from '../../components/AnswersPanel/AnswersPanel'
@@ -26,6 +27,9 @@ interface Props {
   onLogout: () => void;
   items: Assignment[];
   accounts: Account[];
+  lastOpenedStudentId: number | null;
+  onOpenStudent: (id: number) => void;
+  lessonStartOptions?: LessonStartOptions;
   onDelete: (id: number) => void;
   onAddStudent: (student: Omit<Account, 'id'>) => Promise<void>;
   onDeleteStudent: (id: number) => void;
@@ -45,6 +49,9 @@ function HomePage({
   onAdd,
   onDelete,
   accounts,
+  lastOpenedStudentId,
+  onOpenStudent,
+  lessonStartOptions,
   onAddStudent,
   onDeleteStudent,
   onSetSubjects,
@@ -247,6 +254,7 @@ function HomePage({
         user={user}
         current={mistakesOpen ? 'mistakes' : 'home'}
         onLogout={onLogout}
+        lessonStartOptions={lessonStartOptions}
         onHome={() => {
           setShowMistakes(false)
           requestAnimationFrame(() => document.getElementById('lessons')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -273,20 +281,21 @@ function HomePage({
       <main className={styles.main}>
         <section className={styles.hero}>
           <div className={styles.welcome}>
-            <h1 className={styles.greeting}>Добро пожаловать, {user.name}</h1>
-            {/* Непроверенные ответы учеников — красным, чтобы учитель сразу заметил */}
-            <p className={`${styles.lead} ${isReviewer && pendingReviewCount > 0 ? styles.leadAlert : ''}`}>{lead}</p>
+            {isTeacher ? (
+              <StudentsList accounts={accounts} items={items} carousel
+                initialStudentId={lastOpenedStudentId} onOpenStudent={onOpenStudent} />
+            ) : (
+              <>
+                <h1 className={styles.greeting}>Добро пожаловать, {user.name}</h1>
+                <p className={`${styles.lead} ${isReviewer && pendingReviewCount > 0 ? styles.leadAlert : ''}`}>{lead}</p>
+              </>
+            )}
             {/* Серия дней; перечитывается, когда обновились уроки и ответы */}
             {user.role === 'student' && <StreakCard refreshKey={items} />}
             {user.role === 'student' && <PushBanner />}
-            {isReviewer && (
-              <button type="button" className={styles.allButton} onClick={() => setShowAll(true)}>
-                Посмотреть все задания
-              </button>
-            )}
           </div>
           {/* Календарь занятий: у ученика — по выбранному предмету, у учителя и куратора — все уроки */}
-          <LessonCalendar lessons={visibleItems} />
+          <LessonCalendar lessons={visibleItems} onShowAll={isReviewer ? () => setShowAll(true) : undefined} />
           {!isTeacher && (
             <div className={styles.progressCard}>
               <ProgressDonut done={acceptedCount} total={visibleItems.length} size={120} />
@@ -304,26 +313,22 @@ function HomePage({
         </section>
 
         {user.role !== 'curator' ? (
-          <CallsBar
-            isTeacher={isTeacher}
-            subjects={subjectList}
-            students={accounts.filter((a) => a.role === 'student' && a.id != null)}
-            lessons={isTeacher ? items : []}
-          />
+          <CallsBar isTeacher={isTeacher} />
         ) : null}
 
         {isReviewer ? (
-          // Учитель: форма | ответы и ученики | список учеников (уроки — кнопкой «Посмотреть все задания»)
           <div className={styles.tools}>
             {isTeacher && <AssignmentForm onAdd={onAdd} subjects={subjects} onDeleteSubject={onDeleteSubject} items={items} />}
             <div className={styles.sideColumn}>
-              <AnswersPanel
-                items={visibleItems}
-                accounts={accounts}
-                onReview={onReview}
-                activeAnswerId={chat?.answer.id}
-                onOpenChat={(assignmentId, answerId) => setOpenChat({ assignmentId, answerId })}
-              />
+              {!isTeacher && (
+                <AnswersPanel
+                  items={visibleItems}
+                  accounts={accounts}
+                  onReview={onReview}
+                  activeAnswerId={chat?.answer.id}
+                  onOpenChat={(assignmentId, answerId) => setOpenChat({ assignmentId, answerId })}
+                />
+              )}
               {isTeacher && (
                 <>
                   <PaymentsPanel accounts={accounts} />
@@ -351,11 +356,11 @@ function HomePage({
                   onClose={closeChat}
                 />
               </div>
-            ) : (
+            ) : !isTeacher ? (
               <div className={styles.assignmentsColumn}>
                 <StudentsList accounts={visibleAccounts} items={visibleItems} />
               </div>
-            )}
+            ) : null}
           </div>
         ) : (
           assignmentsSection

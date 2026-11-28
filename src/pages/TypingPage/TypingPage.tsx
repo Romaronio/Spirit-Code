@@ -9,10 +9,12 @@ import TypingResultsPanel from '../../components/TypingResultsPanel/TypingResult
 import Celebration from '../../components/Celebration/Celebration'
 import { canReview } from '../../utils/roles'
 import SiteHeader from '../../components/SiteHeader/SiteHeader'
+import type { LessonStartOptions } from '../../components/CallsBar/StartLessonDialog'
 
 interface Props {
   user: User | null
   onLogout: () => void
+  lessonStartOptions?: LessonStartOptions
 }
 
 type SaveState =
@@ -20,7 +22,7 @@ type SaveState =
   | { kind: 'saved'; result: TypingResult; previousBest: number | null }
   | { kind: 'error'; message: string }
 
-function TypingPage({ user, onLogout }: Props) {
+function TypingPage({ user, onLogout, lessonStartOptions }: Props) {
   const isTeacher = canReview(user?.role) // учитель и куратор видят результаты учеников
   const [history, setHistory] = useState<TypingResult[] | null>(null)
   const [saveState, setSaveState] = useState<SaveState | null>(null)
@@ -89,7 +91,7 @@ function TypingPage({ user, onLogout }: Props) {
 
   return (
     <>
-    <SiteHeader user={user} current="typing" onLogout={onLogout} />
+    <SiteHeader user={user} current="typing" onLogout={onLogout} lessonStartOptions={lessonStartOptions} />
     <div className={styles.page}>
       {celebration > 0 && <Celebration key={celebration} onDone={() => setCelebration(0)} />}
       <h1 className={styles.title}>Тренажёр печати</h1>

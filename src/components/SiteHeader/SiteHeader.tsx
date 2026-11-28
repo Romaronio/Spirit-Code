@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import styles from './SiteHeader.module.css'
 import type { User } from '../../types'
 import { promptInstall, useCanInstall } from '../../utils/install'
+import StartLessonDialog, { type LessonStartOptions } from '../CallsBar/StartLessonDialog'
 
 // Раздел, который сейчас открыт, — его кнопка белая, остальные оранжевые
 export type SiteSection = 'home' | 'mistakes' | 'typing'
@@ -12,14 +13,16 @@ interface Props {
   current: SiteSection
   onLogout: () => void
   onHome?: () => void // главная: «Задания» закрывает РНО и прокручивает к заданиям
+  lessonStartOptions?: LessonStartOptions
   subjectSwitcher?: ReactNode // главная: выбор курса
   mistakes?: { count: number; onToggle: () => void } // главная, ученик: кнопка «РНО»
 }
 
 // Шапка сайта во всю ширину: логотип, разделы, «Установить приложение», «Выйти»
-function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes }: Props) {
+function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes, lessonStartOptions }: Props) {
   // Кнопка «Установить приложение» — пока сайт не установлен и браузер это умеет
   const canInstall = useCanInstall()
+  const [showLessonDialog, setShowLessonDialog] = useState(false)
   const navClass = (section: SiteSection) =>
     `${styles.navLink} ${current === section ? styles.navActive : styles.navAccent}`
 
@@ -51,6 +54,12 @@ function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes
           >
             Тренажёр печати
           </Link>
+          {user.role === 'teacher' && lessonStartOptions && (
+            <button type="button" className={`${styles.navLink} ${styles.navAccent} ${styles.startLesson}`}
+              aria-haspopup="dialog" onClick={() => setShowLessonDialog(true)}>
+              Начать урок
+            </button>
+          )}
           {subjectSwitcher}
           {mistakes && (
             <button
@@ -79,6 +88,9 @@ function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes
           Выйти
         </button>
       </div>
+      {user.role === 'teacher' && lessonStartOptions && showLessonDialog && (
+        <StartLessonDialog {...lessonStartOptions} onClose={() => setShowLessonDialog(false)} />
+      )}
     </header>
   )
 }
