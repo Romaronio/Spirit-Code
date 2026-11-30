@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import styles from './StudentsList.module.css'
 import { normalize } from '../../utils/subjects'
-import { formatActivity, studentStats } from '../../utils/studentStats'
+import { formatActivity, studentStats, type StudentStats } from '../../utils/studentStats'
 import type { Account, Assignment } from '../../types'
 
 interface Props {
@@ -13,8 +13,7 @@ interface Props {
   onOpenStudent?: (id: number) => void
 }
 
-function StudentCard({ student, items, onOpen }: { student: Account; items: Assignment[]; onOpen?: () => void }) {
-  const stats = studentStats(student, items)
+function StudentCard({ student, stats, onOpen }: { student: Account; stats: StudentStats; onOpen?: () => void }) {
   const percent = stats.total ? Math.round((stats.accepted / stats.total) * 100) : 0
 
   return (
@@ -61,6 +60,7 @@ function StudentCarousel({ students, items, initialStudentId, onOpenStudent }: {
   const [current, setCurrent] = useState(initialIndex)
   const index = Math.min(current, students.length - 1)
   const student = students[index]
+  const stats = useMemo(() => students.map((s) => studentStats(s, items)), [students, items])
 
   useLayoutEffect(() => {
     centerCard(track.current, initialIndex, 'instant')
@@ -99,8 +99,10 @@ function StudentCarousel({ students, items, initialStudentId, onOpenStudent }: {
           {students.map((student, position) => (
             <li key={student.id}>
               <button type="button" className={styles.choice}
+                aria-label={`${student.name}. Домашних работ на проверку: ${stats[position].pending}`}
                 aria-current={position === index ? 'true' : undefined}
                 onClick={() => go(position)}>
+                <span className={styles.badge} title="Домашних работ на проверку">{stats[position].pending}</span>
                 <span className={styles.avatar} aria-hidden="true">
                   {student.name.trim().charAt(0).toUpperCase()}
                 </span>
@@ -114,7 +116,7 @@ function StudentCarousel({ students, items, initialStudentId, onOpenStudent }: {
       </div>
       <p className={styles.counter}>{index + 1} из {students.length}</p>
       <div aria-live="polite">
-        <StudentCard student={student} items={items} onOpen={() => {
+        <StudentCard student={student} stats={stats[index]} onOpen={() => {
           if (student.id != null) onOpenStudent?.(student.id)
         }} />
       </div>
@@ -162,7 +164,7 @@ function StudentsList({ accounts, items, carousel = false, initialStudentId, onO
       ) : (
         <ul className={styles.list}>
           {students.map((student) => (
-            <li key={student.id}><StudentCard student={student} items={items} /></li>
+            <li key={student.id}><StudentCard student={student} stats={studentStats(student, items)} /></li>
           ))}
         </ul>
       )}

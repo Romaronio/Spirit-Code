@@ -54,9 +54,12 @@ def homework_progress(student):
         if not tasks:
             continue  # ДЗ нет — выполнять нечего
         sh = answers.get(lesson.id)
-        texts = (sh.task_answers or {}) if sh else {}
-        with_files = {f.task_key for f in sh.files.all()} if sh else set()
-        done = sum(1 for key in tasks if (texts.get(key) or '').strip() or key in with_files)
+        if sh and sh.status == 'accepted':
+            done = len(tasks)
+        else:
+            texts = (sh.task_answers or {}) if sh else {}
+            with_files = {f.task_key for f in sh.files.all()} if sh else set()
+            done = sum(1 for key in tasks if (texts.get(key) or '').strip() or key in with_files)
         rows.append({
             'id': lesson.id,
             'title': lesson.title,

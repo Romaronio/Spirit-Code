@@ -44,6 +44,17 @@
   box-sizing: border-box;
 }
 
+::-webkit-scrollbar {
+  width: 0;
+}
+
+/* Firefox применяет scrollbar-width сразу к обеим осям. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: none;
+  }
+}
+
 body {
   min-height: 100vh;
   font-family: var(--font-body);

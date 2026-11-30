@@ -1713,7 +1713,7 @@ class ParentLinkTests(AuthTestCase):
         ])
         HomeworkFile.objects.create(homework=hw, name='6.txt', task_number=6)  # файл без номера в списке не считается
         self.sh = StudentHomework.objects.create(
-            assignment=self.bio, student=self.anna, status='accepted',
+            assignment=self.bio, student=self.anna, status='rejected',
             task_answers={'hw-1': '42', 'hw-2': '  ', 'cw-1': '7'},
         )
         StudentHomeworkFile.objects.create(student_homework=self.sh, name='r.py', task_key='hw-3')
@@ -1734,11 +1734,22 @@ class ParentLinkTests(AuthTestCase):
         self.assertEqual(len(data['homeworks']), 1)
         row = data['homeworks'][0]
         self.assertEqual((row['title'], row['total'], row['done'], row['percent']), ('Фотосинтез', 4, 2, 50))
-        self.assertEqual(row['review'], 'accepted')
+        self.assertEqual(row['review'], 'rejected')
         self.assertEqual(row['date'], '2026-11-01')
         self.assertEqual(data['average'], 50)
         # Ни заданий, ни ответов родителю не отдаём
         self.assertNotIn('42', json.dumps(data, ensure_ascii=False))
+
+    def test_accepted_empty_answers_count_as_complete(self):
+        self.sh.task_answers = {}
+        self.sh.status = 'accepted'
+        self.sh.save()
+        self.sh.files.all().delete()
+        token = self.link(self.anna).data['token']
+        data = self.client.get(f'/api/parent/{token}/').data
+        row = data['homeworks'][0]
+        self.assertEqual((row['review'], row['done'], row['total'], row['percent']), ('accepted', 4, 4, 100))
+        self.assertEqual(data['average'], 100)
 
     def test_link_is_stable_and_can_be_replaced(self):
         first = self.link(self.anna).data['token']
