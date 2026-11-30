@@ -1,5 +1,6 @@
 import type { Account, AnswerComment, Assignment, Call, CallAnswer, Subject, CallJoin, ExamResults, NewCall, LessonFile, Homework, HomeworkFile, NewAssignment, NumberedTask, Payment, TaskFileChanges, PhotoLatexResult, ReviewStatus, StudentHomework, TypingModeSummary, TypingResult, TypingStats, TypingSummary } from "../types";
 import { clearSession, loadToken } from "../utils/session";
+import { prepareAttachments } from "../utils/uploads";
 
 // Адрес API. По умолчанию относительный путь: и локально (через прокси Vite),
 // и на сервере (через nginx) запросы идут на тот же адрес, с которого открыт сайт.
@@ -70,7 +71,7 @@ async function fetchAPIFormData<T>(
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     method,
     headers: authHeaders(),
-    body: formData,
+    body: endpoint === '/photo-latex/' ? formData : await prepareAttachments(formData),
   });
   return handleResponse<T>(response, endpoint);
 }

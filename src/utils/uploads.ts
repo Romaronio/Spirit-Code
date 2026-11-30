@@ -1,6 +1,50 @@
 // Лимиты на файлы — копия backend/api/uploads.py. Проверяет всё равно сервер,
 // здесь это нужно только чтобы сразу показать ошибку при выборе файла.
 export const MAX_FILE_SIZE_MB = 10
+const maxBytes = MAX_FILE_SIZE_MB * 1024 * 1024
+const isPhoto = (file: File) => /\.(jpe?g|heic|heif|bmp)$/i.test(file.name)
+
+async function preparePhoto(file: File): Promise<File> {
+  if (!isPhoto(file) || file.size < 256 * 1024) return file
+  const url = URL.createObjectURL(file)
+  let result = file
+  try {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const ctx = canvas.getContext('2d')
+    if (ctx) {
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+      if (blob?.type === 'image/jpeg' && blob.size > 0 && blob.size < file.size) {
+        const name = /\.jpe?g$/i.test(file.name) ? file.name : file.name.replace(/\.[^.]+$/, '.jpg')
+        result = new File([blob], name, { type: blob.type, lastModified: file.lastModified })
+      }
+    }
+  } catch {
+    // Некоторые браузеры не поддерживают HEIC. Небольшой оригинал можно отправить как есть.
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+  if (result.size > maxBytes) {
+    throw new Error(`Не удалось уменьшить фото «${file.name}» до ${MAX_FILE_SIZE_MB} МБ. Сохраните его в JPEG и попробуйте ещё раз.`)
+  }
+  return result
+}
+
+export async function prepareAttachments(data: FormData): Promise<FormData> {
+  const prepared = new FormData()
+  for (const [key, value] of data) {
+    prepared.append(key, value instanceof File ? await preparePhoto(value) : value)
+  }
+  return prepared
+}
 
 const ALLOWED_EXTENSIONS = [
   // документы
@@ -46,7 +90,7 @@ function problemWith(file: File): string | null {
   if (!ALLOWED_EXTENSIONS.includes(ext)) {
     return `Файл «${file.name}»: такой тип файлов загружать нельзя`
   }
-  if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+  if (file.size > maxBytes && !isPhoto(file)) {
     return `Файл «${file.name}» больше ${MAX_FILE_SIZE_MB} МБ`
   }
   return null
