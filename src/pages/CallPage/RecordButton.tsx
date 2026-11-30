@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { useTracks } from '@livekit/components-react'
 import { Track } from 'livekit-client'
 import styles from './CallPage.module.css'
@@ -9,6 +9,11 @@ interface Props {
   // Начало имени файла записи, например «Урок · Биология»
   fileName: string
   onError: (message: string) => void
+  ref?: Ref<RecordingControls>
+}
+
+export interface RecordingControls {
+  stop: () => Promise<boolean>
 }
 
 // Куда идут куски записи: сразу в файл в выбранной папке или в память, а в конце — скачивание
@@ -17,11 +22,12 @@ interface Output {
   write: (chunk: Blob, position?: number) => void
   // false — сохранить не удалось (ошибку уже показали)
   finish: () => Promise<boolean>
+  abort: () => Promise<void>
 }
 
 interface Recording {
   // Останавливает запись и сохраняет файл; повторный вызов ничего не делает
-  stop: () => void
+  stop: () => Promise<boolean>
   audio: AudioContext
   output: MediaStreamAudioDestinationNode
   // Звуковые дорожки созвона, подключённые к записи
@@ -31,7 +37,7 @@ interface Recording {
 function timestamp() {
   const d = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}-${String(d.getMilliseconds()).padStart(3, '0')}`
 }
 
 // В имени файла нельзя \ / : * ? " < > |
@@ -54,8 +60,10 @@ function downloadOutput(name: string, type: string): Output {
   const file = memoryFile(type)
   return {
     write: (chunk, position) => file.write(chunk, position),
+    abort: async () => {},
     finish: async () => {
-      if (file.size > 0) download(file.blob(), name)
+      if (file.size === 0) throw new Error('Видео не было записано')
+      download(file.blob(), name)
       return true
     },
   }
@@ -67,6 +75,7 @@ async function folderOutput(folder: FolderHandle, name: string, onError: Props['
   const writable = await file.createWritable()
   let queue = Promise.resolve()
   let failed = false
+  let hasData = false
   const fail = (err: unknown) => {
     if (failed) return
     failed = true
@@ -74,14 +83,24 @@ async function folderOutput(folder: FolderHandle, name: string, onError: Props['
   }
   return {
     write: (chunk, position) => {
+      hasData ||= chunk.size > 0
       queue = queue
         .then(() => writable.write(position === undefined ? chunk : { type: 'write', data: chunk, position }))
         .catch(fail)
     },
     finish: async () => {
       await queue
+      if (failed || !hasData) {
+        await writable.abort().catch(() => {})
+        if (!failed) fail(new Error('Видео не было записано'))
+        return false
+      }
       await writable.close().catch(fail)
       return !failed
+    },
+    abort: async () => {
+      await queue
+      await writable.abort()
     },
   }
 }
@@ -120,7 +139,7 @@ function formatTime(seconds: number) {
 // Запись урока в браузере учителя: видео выбранной вкладки или экрана, а звук — прямо из созвона
 // (микрофоны учителя и учеников, звук показа экрана), поэтому не важно, что выбрано в окне браузера. В Chrome и Edge запись пишется в папку,
 // которую учитель выбирает при первой записи (кнопка «Папка» — сменить); в остальных браузерах скачивается.
-function RecordButton({ fileName, onError }: Props) {
+function RecordButton({ fileName, onError, ref }: Props) {
   // Только дорожки, которые учитель реально получает (onlySubscribed по умолчанию)
   const audioRefs = useTracks([Track.Source.Microphone, Track.Source.ScreenShareAudio])
   const audioTracks = audioRefs
@@ -129,6 +148,7 @@ function RecordButton({ fileName, onError }: Props) {
   const recordingRef = useRef<Recording | null>(null)
   const [recording, setRecording] = useState(false)
   const [starting, setStarting] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [seconds, setSeconds] = useState(0)
   const [folder, setFolder] = useState<FolderHandle | null>(null)
   const [savedTo, setSavedTo] = useState('')
@@ -175,16 +195,16 @@ function RecordButton({ fileName, onError }: Props) {
 
   // Закрыли вкладку во время записи — браузер переспросит, иначе запись пропадёт
   useEffect(() => {
-    if (!recording) return
+    if (!recording && !saving) return
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [recording])
+  }, [recording, saving])
 
   // Вышли из урока во время записи — останавливаем и сохраняем
   useEffect(
     () => () => {
-      recordingRef.current?.stop()
+      void recordingRef.current?.stop()
     },
     [],
   )
@@ -204,9 +224,15 @@ function RecordButton({ fileName, onError }: Props) {
     if (!next) setAskToStart(false)
   }
 
-  function stop() {
-    recordingRef.current?.stop()
-  }
+  useImperativeHandle(ref, () => ({
+    stop: () => {
+      if (starting) {
+        onError('Дождитесь запуска записи или отмените выбор экрана')
+        return Promise.resolve(false)
+      }
+      return recordingRef.current?.stop() ?? Promise.resolve(true)
+    },
+  }), [onError, starting])
 
   async function changeFolder() {
     const picked = await pickFolder()
@@ -231,6 +257,7 @@ function RecordButton({ fileName, onError }: Props) {
       onError('Этот браузер не умеет записывать экран — откройте урок в Chrome, Edge или Firefox')
       return
     }
+    onError('')
     setStarting(true)
     setAskToStart(false)
     try {
@@ -277,27 +304,31 @@ function RecordButton({ fileName, onError }: Props) {
       void audio.close()
     }
 
-    let finishing = false
+    let savePromise: Promise<boolean> | undefined
     // Запись сломалась посреди урока — сохраняем, что успело записаться
     const fail = (err: unknown) => {
-      onError(`Запись прервалась: ${err instanceof Error ? err.message : err}. Записанное до этого сохранено.`)
-      finish()
+      onError(`Запись прервалась: ${err instanceof Error ? err.message : err}`)
+      void finish()
     }
-    let finish = () => {}
+    let finish = async () => false
 
-    let out: Output
+    let out: Output | undefined
     let recorder: Awaited<ReturnType<typeof createRecorder>>
     try {
       recorder = await createRecorder(screenTrack, output.stream.getAudioTracks()[0], (err) => fail(err))
       const name = safeName(`${fileName} ${timestamp()}`) + '.' + recorder.extension
-      out = target ? await folderOutput(target, name, onError) : downloadOutput(name, recorder.mimeType)
+      const destination = target ? await folderOutput(target, name, onError) : downloadOutput(name, recorder.mimeType)
+      out = destination
       if (target) setSavedTo(`Запись сохраняется в папку «${target.name}»: ${name}`)
-      await recorder.start((chunk, position) => out.write(chunk, position))
+      await recorder.start((chunk, position) => destination.write(chunk, position))
     } catch (err) {
       cleanup()
+      await out?.abort().catch(() => {})
+      setSavedTo('')
       onError(err instanceof Error ? `Не удалось начать запись: ${err.message}` : 'Не удалось начать запись')
       return false
     }
+    const destination = out
 
     const rec: Recording = {
       stop: () => finish(),
@@ -306,20 +337,32 @@ function RecordButton({ fileName, onError }: Props) {
       sources: new Map(),
     }
     finish = () => {
-      if (finishing) return
-      finishing = true
-      recordingRef.current = null
+      if (savePromise) return savePromise
+      setSaving(true)
+      setSavedTo('Сохраняем запись…')
       setRecording(false)
-      void recorder
+      savePromise = recorder
         .stop()
-        .then(() => {
+        .finally(() => {
           rec.sources.forEach((source) => source.disconnect())
           cleanup()
-          return out.finish()
         })
+        .then(() => destination.finish())
         .then((saved) => {
-          setSavedTo(target && saved ? `Запись сохранена в папку «${target.name}»` : '')
+          setSavedTo(saved ? (target ? `Запись сохранена в папку «${target.name}»` : 'Запись отправлена в загрузки браузера') : '')
+          return saved
         })
+        .catch(async (err) => {
+          await destination.abort().catch(() => {})
+          setSavedTo('')
+          onError(`Не удалось сохранить запись: ${err instanceof Error ? err.message : err}`)
+          return false
+        })
+        .finally(() => {
+          recordingRef.current = null
+          setSaving(false)
+        })
+      return savePromise
     }
     // Нажали «Закрыть доступ» на панели браузера — запись тоже заканчивается
     screenTrack.addEventListener('ended', () => finish())
@@ -327,6 +370,7 @@ function RecordButton({ fileName, onError }: Props) {
     recordingRef.current = rec
     setSeconds(0)
     setRecording(true)
+    if (screenTrack.readyState === 'ended') void finish()
     return true
   }
 
@@ -335,8 +379,8 @@ function RecordButton({ fileName, onError }: Props) {
       <button
         type="button"
         className={`lk-button ${styles.control} ${recording ? styles.recording : ''}`}
-        onClick={recording ? stop : () => void start()}
-        disabled={starting}
+        onClick={recording ? () => void recordingRef.current?.stop() : () => void start()}
+        disabled={starting || saving}
         title={recording ? 'Остановить запись' : 'Записать урок в видеофайл'}
       >
         {recording ? (
@@ -345,7 +389,7 @@ function RecordButton({ fileName, onError }: Props) {
             Стоп · {formatTime(seconds)}
           </>
         ) : (
-          'Запись'
+          saving ? 'Сохраняем…' : 'Запись'
         )}
       </button>
       {canPickFolder() && (
@@ -353,7 +397,7 @@ function RecordButton({ fileName, onError }: Props) {
           type="button"
           className={`lk-button ${styles.control} ${styles.folder}`}
           onClick={changeFolder}
-          disabled={recording || starting}
+          disabled={recording || starting || saving}
           title={recording ? 'Папку можно сменить после записи' : 'Выбрать папку для записей'}
         >
           {folder ? `Папка: ${folder.name}` : 'Папка для записей'}

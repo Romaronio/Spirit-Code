@@ -22,7 +22,7 @@ import '@livekit/components-styles'
 import styles from './CallPage.module.css'
 import * as api from '../../services/api'
 import { callName } from '../../utils/calls'
-import RecordButton from './RecordButton'
+import RecordButton, { type RecordingControls } from './RecordButton'
 import CallTasks from './CallTasks'
 import type { Call, CallJoin, User } from '../../types'
 
@@ -47,6 +47,8 @@ function CallPage({ user }: Props) {
   const [call, setCall] = useState<Call | null>(null) // урок и показанное задание меняются по ходу созвона
   const [tasksOpen, setTasksOpen] = useState(false)
   const [controlsShown, setControlsShown] = useState(true)
+  const [leaving, setLeaving] = useState(false)
+  const recording = useRef<RecordingControls>(null)
   const openTasks = useCallback(() => setTasksOpen(true), [])
 
   useEffect(() => {
@@ -94,13 +96,20 @@ function CallPage({ user }: Props) {
 
   async function handleEndForAll() {
     if (!window.confirm('Завершить урок для всех участников?')) return
+    await leaveCall(true)
+  }
+
+  async function leaveCall(endForAll = false) {
+    setLeaving(true)
     try {
-      await api.endCall(callId)
+      if ((await recording.current?.stop()) === false) return
+      if (endForAll) await api.endCall(callId)
+      navigate('/home')
     } catch (err) {
       setDeviceError(err instanceof Error ? err.message : 'Не удалось завершить урок')
-      return
+    } finally {
+      setLeaving(false)
     }
-    navigate('/home')
   }
 
   return (
@@ -117,7 +126,9 @@ function CallPage({ user }: Props) {
           if (reason === DisconnectReason.ROOM_DELETED && !isTeacher) {
             window.alert('Учитель завершил урок')
           }
-          navigate('/home')
+          const saving = recording.current?.stop()
+          if (saving) void saving.then(() => navigate('/home'))
+          else navigate('/home')
         }}
         onError={(err) => setDeviceError(err.message)}
         onMediaDeviceFailure={() =>
@@ -128,7 +139,7 @@ function CallPage({ user }: Props) {
           <span className={styles.live} aria-hidden="true" />
           <h1 className={styles.title}>{callName(call)}</h1>
           {isTeacher && (
-            <button type="button" className={styles.endAll} onClick={handleEndForAll}>
+            <button type="button" className={styles.endAll} onClick={handleEndForAll} disabled={leaving}>
               Завершить для всех
             </button>
           )}
@@ -174,8 +185,16 @@ function CallPage({ user }: Props) {
           >
             Задания
           </button>
-          {isTeacher && <RecordButton fileName={`Урок · ${callName(call)}`} onError={setDeviceError} />}
-          <DisconnectButton className={styles.leave}>Выйти</DisconnectButton>
+          {isTeacher ? (
+            <>
+              <RecordButton ref={recording} fileName={`Урок · ${callName(call)}`} onError={setDeviceError} />
+              <button type="button" className={`lk-button ${styles.leave}`} disabled={leaving} onClick={() => void leaveCall()}>
+                Выйти
+              </button>
+            </>
+          ) : (
+            <DisconnectButton className={styles.leave}>Выйти</DisconnectButton>
+          )}
         </div>
 
         <RoomAudioRenderer />

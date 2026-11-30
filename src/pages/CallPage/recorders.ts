@@ -255,13 +255,13 @@ async function softwareRecorder(
       await Promise.all(readers.map((reader) => reader.cancel().catch(() => {})))
       await Promise.all(pumps)
       await pendingVideo
-      if (!output || output.state === 'finalized' || output.state === 'canceled') return
+      if (!output || output.state === 'canceled') throw new Error('Не удалось сформировать видеофайл')
+      if (output.state === 'finalized') return
       try {
         await output.finalize()
       } catch (err) {
-        // Хвост файла дописать не удалось — что уже записано, остаётся в файле
-        console.warn('Не удалось дописать конец записи', err)
         await output.cancel().catch(() => {})
+        throw err
       }
     },
   }

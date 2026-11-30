@@ -29,6 +29,10 @@ export function vkEmbedUrl(value: string | undefined | null): string | null {
   if (url.pathname.endsWith('/video_ext.php')) {
     oid = url.searchParams.get('oid')
     id = url.searchParams.get('id')
+    if (!oid || !/^-?\d+$/.test(oid) || !id || !/^\d+$/.test(id)) return null
+    // Код для вставки может содержать параметры доступа, выданные VK для этого плеера.
+    url.protocol = 'https:'
+    return url.toString()
   } else {
     const match = decodeURIComponent(url.pathname + url.search).match(/(?:video|clip)(-?\d+)_(\d+)/)
     if (!match) return null
