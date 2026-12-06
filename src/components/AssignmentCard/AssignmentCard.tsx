@@ -3,11 +3,13 @@ import type { Assignment, User } from '../../types'
 import styles from './Assingment.module.css'
 import { StatusBadge } from '../AnswerStatus/AnswerStatus'
 import { canReview } from '../../utils/roles'
+import LessonAccessButton from '../LessonAccess/LessonAccessButton'
 
 interface Props {
   assignment: Assignment
   user: User
   onDelete?: (id: number) => void
+  onAccess?: () => void
 }
 
 // '2026-10-25' → '25.10.2026'
@@ -16,8 +18,9 @@ function formatDeadline(value: string) {
   return day && month && year ? `${day}.${month}.${year}` : value
 }
 
-function AssignmentCard({ assignment, user, onDelete }: Props) {
+function AssignmentCard({ assignment, user, onDelete, onAccess }: Props) {
   const isTeacher = canReview(user.role) // учитель и куратор: карточка без своего ответа
+  const accessButton = user.role === 'teacher' ? onAccess : undefined
   // Ученику сервер присылает только его собственный ответ
   const myAnswer = isTeacher ? undefined : assignment.student_homeworks?.[0]
 
@@ -31,11 +34,11 @@ function AssignmentCard({ assignment, user, onDelete }: Props) {
   }
 
   return (
-    <div className={styles.cardWrapper}>
+    <div className={`${styles.cardWrapper} ${accessButton ? styles.withAccess : ''}`}>
       <Link
         to={`/assignment/${assignment.id}`}
         state={user}
-        className={`${styles.card} ${styles.cardLink} ${!isTeacher && !myAnswer ? styles.needsWork : ''}`}
+        className={`${styles.card} ${styles.cardLink} ${!isTeacher && !myAnswer ? styles.needsWork : ''} ${accessButton && assignment.published === false ? styles.closedCard : ''}`}
       >
         <div className={`${styles.top} ${isTeacher && onDelete ? styles.withDelete : ''}`}>
           <span className={styles.subject} title={assignment.subject}>{assignment.subject}</span>
@@ -69,6 +72,9 @@ function AssignmentCard({ assignment, user, onDelete }: Props) {
         >
           ✕
         </button>
+      )}
+      {accessButton && (
+        <LessonAccessButton lesson={assignment} className={styles.accessButton} onClick={accessButton} />
       )}
     </div>
   )

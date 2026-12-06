@@ -3,13 +3,17 @@ import { Link, Navigate } from 'react-router-dom'
 import styles from './LessonsPage.module.css'
 import { hasSubject, lessonSubjects, normalize, uniqueSubjects } from '../../utils/subjects'
 import { allTopics, groupByTopic, reorderedIds, topicLabel, topicOf } from '../../utils/topics'
-import type { Assignment, AssignmentChanges, Subject, User } from '../../types'
+import type { Account, Assignment, AssignmentChanges, LessonAccess, Subject, User } from '../../types'
+import LessonAccessButton from '../../components/LessonAccess/LessonAccessButton'
+import LessonAccessDialog from '../../components/LessonAccess/LessonAccessDialog'
 
 interface Props {
   user: User | null
   items: Assignment[]
+  accounts: Account[]
   subjects: Subject[]
   onUpdate: (id: Assignment['id'], changes: AssignmentChanges) => Promise<void>
+  onUpdateAccess: (id: number, access: LessonAccess) => Promise<void>
   onAddSubject: (name: string) => Promise<void>
   onReorder: (topic: string, ids: number[]) => Promise<void>
 }
@@ -52,7 +56,7 @@ function withSubjects(lesson: Assignment, subjects: string[]): AssignmentChanges
 // у которых есть любой из его предметов.
 // Внутри предмета уроки лежат в папках-темах («№26», «Повторение»). Урок перетаскивают выше или ниже,
 // в другую папку того же предмета или выбирают папку списком у урока. Порядок такой же и у учеников
-function LessonsPage({ user, items, subjects, onUpdate, onAddSubject, onReorder }: Props) {
+function LessonsPage({ user, items, accounts, subjects, onUpdate, onUpdateAccess, onAddSubject, onReorder }: Props) {
   const [query, setQuery] = useState('')
   const [newSubject, setNewSubject] = useState('')
   const [movingId, setMovingId] = useState<number | null>(null)
@@ -62,6 +66,7 @@ function LessonsPage({ user, items, subjects, onUpdate, onAddSubject, onReorder 
   const [open, setOpen] = useState(loadOpen)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [accessId, setAccessId] = useState<number | null>(null)
 
   if (!user) return <Navigate to="/" replace />
   if (user.role !== 'teacher') return <Navigate to="/home" replace />
@@ -74,6 +79,7 @@ function LessonsPage({ user, items, subjects, onUpdate, onAddSubject, onReorder 
     !search || normalize(a.title).includes(search) || normalize(topicOf(a)).replace('№', '') === search.replace('№', '')
   const lessonsOf = (subject: string) => items.filter((a) => hasSubject(lessonSubjects(a), subject) && matches(a))
   const topics = allTopics(items)
+  const accessLesson = items.find((lesson) => lesson.id === accessId)
 
   function toggleTopic(key: string) {
     setOpen((prev) => {
@@ -289,6 +295,7 @@ function LessonsPage({ user, items, subjects, onUpdate, onAddSubject, onReorder 
                                 onMove={(to) => move(lesson, subject, to)}
                                 onRemove={() => removeFrom(lesson, subject)}
                                 onTopic={(value) => chooseTopic(lesson, value)}
+                                onAccess={() => setAccessId(lesson.id ?? null)}
                                 onDragStart={() => setDragging({ id: lesson.id!, from: subject })}
                                 onDragOver={(e) => overTopic(e, `${subject}|${lesson.id}`)}
                                 onDrop={(e) => dropOnTopic(e, subject, topic, lesson.id)}
@@ -306,6 +313,15 @@ function LessonsPage({ user, items, subjects, onUpdate, onAddSubject, onReorder 
           )
         })}
       </div>
+      {accessLesson && accessId != null && (
+        <LessonAccessDialog
+          key={accessId}
+          lesson={accessLesson}
+          students={accounts.filter((account) => account.role === 'student' && account.id != null)}
+          onSave={(access) => onUpdateAccess(accessId, access)}
+          onClose={() => setAccessId(null)}
+        />
+      )}
     </div>
   )
 }
@@ -321,6 +337,7 @@ interface RowProps {
   onMove: (to: string) => void
   onRemove: () => void
   onTopic: (value: string) => void
+  onAccess: () => void
   onDragStart: () => void
   onDragOver: (e: DragEvent) => void
   onDrop: (e: DragEvent) => void
@@ -328,16 +345,17 @@ interface RowProps {
 }
 
 function LessonRow({
-  lesson, subject, groups, topics, busy, moving, dropBefore, onMove, onRemove, onTopic, onDragStart, onDragOver, onDrop, onDragEnd,
+  lesson, subject, groups, topics, busy, moving, dropBefore, onMove, onRemove, onTopic, onAccess, onDragStart, onDragOver, onDrop, onDragEnd,
 }: RowProps) {
   const current = lessonSubjects(lesson)
   const others = current.filter((s) => normalize(s) !== normalize(subject))
   const copies = isBase(subject)
   const topic = topicOf(lesson)
+  const closed = lesson.published === false
 
   return (
     <li
-      className={`${styles.lesson} ${moving ? styles.moving : ''} ${dropBefore ? styles.dropBefore : ''}`}
+      className={`${styles.lesson} ${closed ? styles.closedLesson : ''} ${moving ? styles.moving : ''} ${dropBefore ? styles.dropBefore : ''}`}
       draggable={!busy}
       onDragStart={(e) => {
         e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ id: lesson.id, from: subject }))
@@ -348,6 +366,7 @@ function LessonRow({
       onDrop={onDrop}
       onDragEnd={onDragEnd}
     >
+      <LessonAccessButton lesson={lesson} className={styles.accessButton} onClick={onAccess} />
       <span className={styles.handle} aria-hidden="true">⋮⋮</span>
       <div className={styles.lessonText}>
         <Link to={`/assignment/${lesson.id}`} className={styles.lessonTitle}>

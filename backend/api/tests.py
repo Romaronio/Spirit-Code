@@ -47,6 +47,60 @@ class AuthTestCase(APITestCase):
         return response
 
 
+class LessonAccessTests(AuthTestCase):
+    def assert_lesson_access(self, student, lesson_id, allowed):
+        self.login_as(student)
+        url = f'/api/assignments/{lesson_id}/'
+        listing = self.client.get('/api/assignments/')
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(lesson_id in [lesson['id'] for lesson in listing.data['results']], allowed)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200 if allowed else 404)
+        if allowed:
+            self.assertNotIn('allowed_student', response.data)
+
+    def test_create_open_and_change_access(self):
+        self.login_as(self.teacher)
+        created = self.client.post('/api/assignments/', {'title': 'Открытый', 'subject': 'Биология'})
+        self.assertEqual(created.status_code, 201)
+        self.assertTrue(created.data['published'])
+        lesson_id = created.data['id']
+        url = f'/api/assignments/{lesson_id}/'
+        self.assert_lesson_access(self.anna, lesson_id, True)
+        self.assert_lesson_access(self.ivan, lesson_id, False)
+
+        self.login_as(self.teacher)
+        personal = self.client.patch(url, {'published': False, 'allowed_student': self.ivan.id}, format='json')
+        self.assertEqual(personal.status_code, 200)
+        self.assertEqual(personal.data['allowed_student'], self.ivan.id)
+        edited = self.client.patch(url, {'title': 'Личный урок'}, format='multipart')
+        self.assertEqual(edited.data['allowed_student'], self.ivan.id)
+        self.assert_lesson_access(self.ivan, lesson_id, True)
+        self.assert_lesson_access(self.anna, lesson_id, False)
+        self.assertEqual(self.client.patch(url, {'published': True}, format='json').status_code, 403)
+
+        self.login_as(self.teacher)
+        closed = self.client.patch(url, {'published': False, 'allowed_student': None}, format='json')
+        self.assertEqual(closed.status_code, 200)
+        self.assert_lesson_access(self.ivan, lesson_id, False)
+        self.assert_lesson_access(self.anna, lesson_id, False)
+
+    def test_create_closed_and_reopen(self):
+        self.login_as(self.teacher)
+        created = self.client.post(
+            '/api/assignments/', {'title': 'Закрытый', 'subject': 'Биология', 'published': 'false'},
+            format='multipart',
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertFalse(created.data['published'])
+        lesson_id = created.data['id']
+        self.assert_lesson_access(self.anna, lesson_id, False)
+        self.login_as(self.teacher)
+        reopened = self.client.patch(f'/api/assignments/{lesson_id}/', {'published': True}, format='json')
+        self.assertEqual(reopened.status_code, 200)
+        self.assert_lesson_access(self.anna, lesson_id, True)
+
+
 class LoginTests(AuthTestCase):
     def test_password_is_hashed(self):
         self.teacher.refresh_from_db()
@@ -1740,6 +1794,36 @@ class ParentLinkTests(AuthTestCase):
         # Ни заданий, ни ответов родителю не отдаём
         self.assertNotIn('42', json.dumps(data, ensure_ascii=False))
 
+    def test_parent_link_reflects_individual_teacher_credits(self):
+        token = self.link(self.anna).data['token']
+        url = f'/api/parent/{token}/'
+        mark_url = f'/api/student-homeworks/{self.sh.id}/mark-task/'
+        for key, mark, percent in [('hw-2', True, 75), ('hw-4', True, 100), ('hw-2', None, 75)]:
+            self.login_as(self.teacher)
+            result = self.client.post(mark_url, {'task': key, 'mark': mark}, format='json')
+            self.assertEqual(result.status_code, 200)
+            self.client.credentials()
+            data = self.client.get(url).data
+            self.assertEqual(data['homeworks'][0]['percent'], percent)
+            self.assertEqual(data['average'], percent)
+
+    def test_errors_reduce_parent_percent_even_with_answers_and_files(self):
+        hw = self.bio.homework
+        hw.numbered_tasks[0]['answer'] = '7'
+        hw.numbered_tasks[1]['answer'] = '12'
+        hw.save()
+        self.sh.task_answers = {'hw-1': '42', 'hw-2': '12', 'hw-4': 'решение'}
+        self.sh.task_marks = {'hw-3': False}
+        self.sh.save()
+        url = f"/api/parent/{self.link(self.anna).data['token']}/"
+        row = self.client.get(url).data['homeworks'][0]
+        self.assertEqual((row['done'], row['percent']), (2, 50))
+        self.sh.task_marks = {'hw-1': True, 'hw-3': False}
+        self.sh.save()
+        self.assertEqual(self.client.get(url).data['average'], 75)
+        self.sh.delete()
+        self.assertEqual(self.client.get(url).data['average'], 0)
+
     def test_accepted_empty_answers_count_as_complete(self):
         self.sh.task_answers = {}
         self.sh.status = 'accepted'
@@ -1750,6 +1834,25 @@ class ParentLinkTests(AuthTestCase):
         row = data['homeworks'][0]
         self.assertEqual((row['review'], row['done'], row['total'], row['percent']), ('accepted', 4, 4, 100))
         self.assertEqual(data['average'], 100)
+
+    def test_accepted_homework_keeps_errors_until_corrected(self):
+        hw = self.bio.homework
+        for task in hw.numbered_tasks[:3]:
+            task['answer'] = '7'
+        hw.save()
+        self.sh.status = 'accepted'
+        self.sh.task_answers = {'hw-1': '42', 'hw-2': '7'}
+        self.sh.submitted_answers = {'hw-2': '5'}
+        self.sh.task_marks = {'hw-4': False}
+        self.sh.save()
+        url = f"/api/parent/{self.link(self.anna).data['token']}/"
+        data = self.client.get(url).data
+        row = data['homeworks'][0]
+        self.assertEqual((row['review'], row['done'], row['percent'], data['average']), ('accepted', 1, 25, 25))
+        self.sh.submitted_answers = {'hw-2': '7'}
+        self.sh.task_marks = {'hw-1': True, 'hw-4': True}
+        self.sh.save()
+        self.assertEqual(self.client.get(url).data['average'], 100)
 
     def test_link_is_stable_and_can_be_replaced(self):
         first = self.link(self.anna).data['token']

@@ -53,6 +53,28 @@
   padding-right: 36px;
 }
 
+.withAccess .top {
+  padding-right: 34px;
+}
+
+.withAccess .withDelete {
+  padding-right: 70px;
+}
+
+.withAccess .deleteButton {
+  right: 46px;
+}
+
+.accessButton {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+}
+
+.closedCard {
+  background: color-mix(in srgb, var(--surface) 72%, var(--muted));
+}
+
 .subject {
   min-width: 0;
   overflow: hidden;

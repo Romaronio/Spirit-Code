@@ -7,6 +7,7 @@ import TypingPage from './pages/TypingPage/TypingPage'
 import LessonsPage from './pages/LessonsPage/LessonsPage'
 import StudentPage from './pages/StudentPage/StudentPage'
 import type { Account, AnswerComment, Assignment, AssignmentChanges, CommentActions, NewAssignment, ReviewStatus, Subject, User } from './types'
+import type { LessonAccess } from './types'
 import * as api from './services/api'
 import { clearSession, loadUser } from './utils/session'
 import { canReview } from './utils/roles'
@@ -188,6 +189,11 @@ function App() {
     }
   }
 
+  async function handleLessonAccess(id: number, access: LessonAccess) {
+    const updated = await api.updateLessonAccess(id, access)
+    setItems((prev) => prev.map((item) => item.id === id ? updated : item))
+  }
+
   async function handleAddStudent(student: Omit<Account, 'id'>) {
     try {
       const newStudent = await api.createAccount(student)
@@ -325,6 +331,7 @@ function App() {
             onLogout={handleLogout}
             items={items}
             onAdd={handleAdd}
+            onUpdateAccess={handleLessonAccess}
             onDelete={handleDelete}
             accounts={accounts}
             lastOpenedStudentId={lastOpenedStudentId}
@@ -366,8 +373,10 @@ function App() {
           <LessonsPage
             user={user}
             items={items}
+            accounts={accounts}
             subjects={subjects}
             onUpdate={handleUpdate}
+            onUpdateAccess={handleLessonAccess}
             onAddSubject={handleAddSubject}
             onReorder={handleReorder}
           />

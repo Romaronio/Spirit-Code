@@ -317,11 +317,15 @@ class AssignmentSerializer(serializers.ModelSerializer):
     homework = HomeworkSerializer(read_only=True, required=False)
     student_homeworks = serializers.SerializerMethodField()
     figures = serializers.SerializerMethodField()
+    published = serializers.BooleanField(default=True)
+    allowed_student = serializers.PrimaryKeyRelatedField(
+        queryset=Account.objects.filter(role='student'), required=False, allow_null=True,
+    )
 
     class Meta:
         model = Assignment
         fields = [
-            'id', 'title', 'subject', 'extra_subjects', 'deadline', 'lesson_date',
+            'id', 'title', 'published', 'allowed_student', 'subject', 'extra_subjects', 'deadline', 'lesson_date',
             'recording_url', 'numbered_tasks', 'tasks_latex', 'files', 'homework',
             'student_homeworks', 'figures', 'topic', 'position', 'exam_minutes', 'exam_results', 'created_at', 'updated_at'
         ]
@@ -355,6 +359,10 @@ class AssignmentSerializer(serializers.ModelSerializer):
         return clean_subject_list(value)
 
     def validate(self, attrs):
+        if attrs.get('published') or ('published' in attrs and 'allowed_student' not in attrs):
+            attrs['allowed_student'] = None
+        elif attrs.get('allowed_student') and attrs.get('published', getattr(self.instance, 'published', True)):
+            raise serializers.ValidationError({'allowed_student': ['Для персонального доступа выберите закрытый урок']})
         # Основной предмет в дополнительных не повторяем
         subject = attrs.get('subject', getattr(self.instance, 'subject', ''))
         extra = attrs.get('extra_subjects', getattr(self.instance, 'extra_subjects', None) or [])
@@ -371,6 +379,7 @@ class AssignmentSerializer(serializers.ModelSerializer):
         user = getattr(self.context.get('request'), 'user', None)
         # Верные ответы нужны для проверки — их видят учитель и куратор
         if not getattr(user, 'can_review', False):
+            data.pop('allowed_student', None)
             data['numbered_tasks'] = without_answers(data.get('numbered_tasks'))
             if data.get('homework'):
                 data['homework']['numbered_tasks'] = without_answers(data['homework'].get('numbered_tasks'))
@@ -379,6 +388,8 @@ class AssignmentSerializer(serializers.ModelSerializer):
                 mine = next((sh for sh in instance.student_homeworks.all() if sh.student_id == getattr(user, 'id', None)), None)
                 if mine is None or not mine.exam_started_at:
                     hide_exam_tasks(data)
+        elif user.curated_ids is not None and data['allowed_student'] not in user.curated_ids:
+            data.pop('allowed_student', None)
         return data
 
     def validate_exam_minutes(self, value):
@@ -512,6 +523,14 @@ class CallSerializer(serializers.ModelSerializer):
             'started_by_name', 'started_at', 'ended_at',
         ]
         read_only_fields = ['started_at', 'ended_at', 'shown_task']
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        user = getattr(self.context.get('request'), 'user', None)
+        if getattr(user, 'role', None) == 'student' and instance.assignment_id:
+            if not instance.assignment.available_in_call(user):
+                data.update(assignment=None, assignment_title=None, shown_task='')
+        return data
 
     def validate_title(self, value):
         return value.strip()

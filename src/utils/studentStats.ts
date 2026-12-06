@@ -1,5 +1,5 @@
 import type { Account, Assignment, StudentHomework } from '../types'
-import { lessonForSubjects } from './subjects'
+import { lessonForStudent } from './subjects'
 
 // Урок ученика и его ответ (undefined — ещё не отправлял)
 export interface StudentLesson {
@@ -46,7 +46,7 @@ export function awaitsReview(answer: StudentHomework) {
 // Статистика ученика по урокам — считается из уже загруженных уроков (учитель видит все ответы)
 export function studentStats(student: Account, items: Assignment[]): StudentStats {
   const lessons = items
-    .filter((a) => lessonForSubjects(student.subjects, a))
+    .filter((lesson) => lessonForStudent(student, lesson) || lesson.student_homeworks?.some((answer) => answer.student === student.id))
     .sort((a, b) => (b.id ?? 0) - (a.id ?? 0))
     .map((lesson) => ({ lesson, answer: lesson.student_homeworks?.find((sh) => sh.student === student.id) }))
 

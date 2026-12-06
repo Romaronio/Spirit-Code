@@ -29,6 +29,7 @@ const DEFAULT_EXAM_MINUTES = '235' // ЕГЭ по информатике — 3 �
 function AssignmentForm({ onAdd, subjects, onDeleteSubject, items }: AssignmentFormProps) {
   const [isOpen, setIsOpen] = useState(false) // по умолчанию свёрнута, как другие панели
   const [title, setTitle] = useState('')
+  const [published, setPublished] = useState(true)
   const [subject, setSubject] = useState('')
   const [newSubject, setNewSubject] = useState('')
   const [deadline, setDeadline] = useState('')
@@ -82,6 +83,7 @@ function AssignmentForm({ onAdd, subjects, onDeleteSubject, items }: AssignmentF
     try {
       await onAdd({
         title: title.trim(),
+        published,
         subject: finalSubject,
         deadline: deadline || undefined,
         lesson_date: lessonDate || undefined,
@@ -101,6 +103,7 @@ function AssignmentForm({ onAdd, subjects, onDeleteSubject, items }: AssignmentF
       })
 
       setTitle('')
+      setPublished(true)
       setSubject('')
       setNewSubject('')
       setDeadline('')
@@ -355,6 +358,20 @@ function AssignmentForm({ onAdd, subjects, onDeleteSubject, items }: AssignmentF
               />
             </>
           )}
+
+          <fieldset className={styles.access}>
+            <legend>Доступ учеников</legend>
+            <div className={styles.accessOptions}>
+              <label className={styles.radioLabel}>
+                <input type="radio" name="lesson-access" checked={published} onChange={() => setPublished(true)} />
+                Открытый
+              </label>
+              <label className={styles.radioLabel}>
+                <input type="radio" name="lesson-access" checked={!published} onChange={() => setPublished(false)} />
+                Закрытый
+              </label>
+            </div>
+          </fieldset>
 
           {error && <p className={styles.error}>{error}</p>}
 

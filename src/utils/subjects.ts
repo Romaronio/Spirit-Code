@@ -1,3 +1,5 @@
+import type { Account, Assignment } from '../types'
+
 // Сравниваем предметы без учёта регистра и лишних пробелов
 export function normalize(value: string) {
   return value.trim().toLowerCase()
@@ -15,6 +17,12 @@ export function lessonSubjects(lesson: { subject: string; extra_subjects?: strin
 // Виден ли урок ученику с такими предметами — по любому из предметов урока
 export function lessonForSubjects(subjects: string[] | undefined, lesson: { subject: string; extra_subjects?: string[] }) {
   return lessonSubjects(lesson).some((s) => hasSubject(subjects, s))
+}
+
+export function lessonForStudent(student: Account, lesson: Assignment) {
+  return lesson.published === false
+    ? lesson.allowed_student != null && lesson.allowed_student === student.id
+    : lessonForSubjects(student.subjects, lesson)
 }
 
 export function toggleSubject(subjects: string[], subject: string) {

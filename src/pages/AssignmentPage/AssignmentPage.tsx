@@ -3,7 +3,7 @@ import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import styles from './AssignmentPage.module.css'
 import panel from '../../components/AnswersPanel/AnswersPanel.module.css'
 import * as api from '../../services/api'
-import { lessonForSubjects, normalize } from '../../utils/subjects'
+import { lessonForStudent, normalize } from '../../utils/subjects'
 import { awaitsReview } from '../../utils/studentStats'
 import type { Account, Assignment, AssignmentChanges, CommentActions, NumberedTask, ReviewStatus, StudentHomework, User } from '../../types'
 import { ReviewButtons, StatusBadge, TaskMarkButtons } from '../../components/AnswerStatus/AnswerStatus'
@@ -63,14 +63,7 @@ function AssignmentPage({ user, items, accounts, onUpdate, onSubmitStudentHomewo
     return <Navigate to="/" replace />
   }
 
-  const found = items.find((item) => item.id === Number(id))
-
-  // Ученик видит только задания по своим предметам
-  const account = accounts.find((a) => normalize(a.name) === normalize(user.name))
-  const allowed =
-    found !== undefined &&
-    (canReview(user.role) || lessonForSubjects(account?.subjects, found))
-  const assignment = allowed ? found : undefined
+  const assignment = items.find((item) => item.id === Number(id))
 
   if (!assignment) {
     return (
@@ -86,8 +79,10 @@ function AssignmentPage({ user, items, accounts, onUpdate, onSubmitStudentHomewo
       <AssignmentDetails
         assignment={assignment}
         user={user}
-        studentId={account?.id}
-        students={accounts.filter((a) => a.role === 'student' && lessonForSubjects(a.subjects, assignment))}
+        studentId={user.id ?? accounts.find((account) => normalize(account.name) === normalize(user.name))?.id}
+        students={accounts.filter((a) => a.role === 'student' && (
+          lessonForStudent(a, assignment) || assignment.student_homeworks?.some((answer) => answer.student === a.id)
+        ))}
         onUpdate={onUpdate}
         onSubmitStudentHomework={onSubmitStudentHomework}
         onReview={onReview}

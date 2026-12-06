@@ -93,6 +93,8 @@ export type ExamResults = 'finish' | 'review'
 export interface Assignment {
   id?: number
   title: string
+  published?: boolean
+  allowed_student?: number | null
   subject: string
   extra_subjects?: string[] // ещё предметы, в которых есть этот же урок (не копия)
   deadline?: string | null // формат 'ГГГГ-ММ-ДД', может быть не задан
@@ -138,6 +140,7 @@ export interface TaskFileChanges {
 // Данные формы «Новое задание»
 export type NewAssignment = {
   title: string
+  published: boolean
   subject: string
   deadline?: string
   lesson_date?: string
@@ -151,6 +154,11 @@ export type NewAssignment = {
   files?: File[]
   homework_files?: File[]
 } & TaskFileChanges
+
+export type LessonAccess = {
+  published: boolean
+  allowed_student: number | null
+}
 
 export type AssignmentChanges = Omit<Partial<Assignment>, 'files' | 'homework'> & TaskFileChanges & {
   files?: File[]

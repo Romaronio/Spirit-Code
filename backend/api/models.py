@@ -168,9 +168,28 @@ class Subject(models.Model):
         return cls.objects.create(name=name, created_by=creator if getattr(creator, 'role', None) == 'teacher' else None)
 
 
+class AssignmentQuerySet(models.QuerySet):
+    def for_student(self, student, shared_ids=()):
+        subjects = {str(s).strip().casefold() for s in (student.subjects or []) if str(s).strip()}
+        subject_ids = [
+            lesson.pk for lesson in self.model.objects.filter(published=True).only('subject', 'extra_subjects')
+            if any(str(s).strip().casefold() in subjects for s in lesson.all_subjects)
+        ]
+        return self.filter(
+            models.Q(published=True, pk__in=[*subject_ids, *shared_ids])
+            | models.Q(published=False, allowed_student=student)
+        )
+
+
 class Assignment(models.Model):
     """Модель для заданий"""
     title = models.CharField(max_length=255)
+    # Открытый урок доступен по предметам. Для закрытого можно дать персональный доступ.
+    published = models.BooleanField(default=True)
+    allowed_student = models.ForeignKey(
+        'Account', on_delete=models.SET_NULL, null=True, blank=True, related_name='personal_lessons',
+    )
+    objects = AssignmentQuerySet.as_manager()
     subject = models.CharField(max_length=100)
     # Ещё предметы, в которых есть этот урок (тот же урок, не копия): например, урок «Информатики»
     # добавили в «ЕГЭ информатика». Ученик видит урок, если у него есть любой из предметов
@@ -218,6 +237,9 @@ class Assignment(models.Model):
     @property
     def all_subjects(self):
         return [self.subject, *(self.extra_subjects or [])]
+
+    def available_in_call(self, student):
+        return self.published or self.allowed_student_id == student.pk
 
 
 class LessonFile(models.Model):

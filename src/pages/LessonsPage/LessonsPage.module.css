@@ -330,4 +330,19 @@
 
 .lesson {
   flex-wrap: wrap;
+  position: relative;
+}
+
+.closedLesson {
+  background: color-mix(in srgb, var(--bg) 72%, var(--muted));
+}
+
+.lessonText {
+  padding-inline-end: 32px;
+}
+
+.accessButton {
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-end: 5px;
 }

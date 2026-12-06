@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
 import styles from './HomePage.module.css'
-import type { Account, Assignment, CommentActions, NewAssignment, ReviewStatus, Subject, User } from '../../types'
+import type { Account, Assignment, CommentActions, LessonAccess, NewAssignment, ReviewStatus, Subject, User } from '../../types'
 import AssignmentCard from '../../components/AssignmentCard/AssignmentCard'
+import LessonAccessDialog from '../../components/LessonAccess/LessonAccessDialog'
 import StudentLessons, { MistakesList } from '../../components/StudentLessons/StudentLessons'
 import LessonCalendar from '../../components/LessonCalendar/LessonCalendar'
 import StreakCard from '../../components/StreakCard/StreakCard'
@@ -38,6 +39,7 @@ interface Props {
   onReview: (assignmentId: number, answerId: number, status: ReviewStatus) => Promise<void>;
   commentActions: CommentActions;
   onAdd: (data: NewAssignment) => Promise<void>;
+  onUpdateAccess: (id: number, access: LessonAccess) => Promise<void>;
   subjects: Subject[]; // предметы в списках выбора (у учителя)
   onDeleteSubject: (id: number) => Promise<void>;
 }
@@ -47,6 +49,7 @@ function HomePage({
   onLogout,
   items,
   onAdd,
+  onUpdateAccess,
   onDelete,
   accounts,
   lastOpenedStudentId,
@@ -65,6 +68,8 @@ function HomePage({
   const [openChat, setOpenChat] = useState<{ assignmentId: number; answerId: number } | null>(null)
   // Окно «Все задания» (у учителя)
   const [showAll, setShowAll] = useState(false)
+  const [accessId, setAccessId] = useState<number | null>(null)
+  const accessLesson = showAll && user?.role === 'teacher' ? items.find((item) => item.id === accessId) : undefined
   // Ученику: «Работа над ошибками» вместо уроков (оранжевая кнопка «РНО» рядом с выбором курса)
   const [showMistakes, setShowMistakes] = useState(false)
   const closeChat = useCallback(() => setOpenChat(null), [])
@@ -94,7 +99,7 @@ function HomePage({
   useEffect(() => {
     if (!showAll) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowAll(false)
+      if (e.key === 'Escape' && !accessLesson) setShowAll(false)
     }
     document.addEventListener('keydown', onKey)
     const overflow = document.body.style.overflow
@@ -103,7 +108,7 @@ function HomePage({
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = overflow
     }
-  }, [showAll])
+  }, [showAll, accessLesson])
 
   if (!user) {
     return <Navigate to="/" replace />
@@ -117,6 +122,10 @@ function HomePage({
   // чтобы изменения учителя применялись сразу
   const account = accounts.find((a) => normalize(a.name) === normalize(user.name))
   const mySubjects = account?.subjects ?? []
+  // Персонально выданный урок может быть по предмету, которого нет в профиле.
+  const personalSubjects = items
+    .filter((item) => item.published === false && !lessonForSubjects(mySubjects, item))
+    .map((item) => item.subject)
 
   // Ученик смотрит уроки одного предмета — переключатель справа от приветствия.
   // Не выбран или предмет убрали — первый предмет, где есть уроки
@@ -137,7 +146,7 @@ function HomePage({
         { name: ALL_SUBJECTS, total: items.length, todo: reviewCount(items) },
         ...uniqueSubjects([...subjects.map((s) => s.name), ...items.flatMap(lessonSubjects)]).map(reviewOption),
       ]
-    : uniqueSubjects(mySubjects).map((name) => {
+    : uniqueSubjects([...mySubjects, ...personalSubjects]).map((name) => {
         const lessons = items.filter((item) => lessonForSubjects([name], item))
         return { name, total: lessons.length, todo: lessons.filter(isTodo).length }
       })
@@ -185,6 +194,7 @@ function HomePage({
 
   // Сортируем по ID в обратном порядке (последние добавленные первыми)
   const sortedItems = [...visibleItems].sort((a, b) => (b.id ?? 0) - (a.id ?? 0))
+  const allItems = showAll && isTeacher ? [...items].sort((a, b) => (b.id ?? 0) - (a.id ?? 0)) : sortedItems
   const mistakeCount = isReviewer ? 0 : mistakesOf(sortedItems).length
   const mistakesOpen = showMistakes && !isReviewer
 
@@ -372,13 +382,13 @@ function HomePage({
           <div
             className={styles.modal}
             role="dialog"
-            aria-modal="true"
+            aria-modal={!accessLesson}
             aria-label="Все задания"
             onClick={(e) => e.stopPropagation()}
           >
             <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>Все задания · {sortedItems.length}</h2>
-              {sortedItems.length > 0 && (
+              <h2 className={styles.modalTitle}>Все задания · {allItems.length}</h2>
+              {allItems.length > 0 && (
                 <PerRowSwitch value={allPerRow} onChange={changeAllPerRow} />
               )}
               <button
@@ -391,22 +401,37 @@ function HomePage({
               </button>
             </div>
             <div className={styles.modalBody}>
-              {sortedItems.length === 0 ? (
-                <p>{emptyMessage}</p>
+              {allItems.length === 0 ? (
+                <p>{isTeacher ? 'Заданий пока нет.' : emptyMessage}</p>
               ) : (
                 <div
                   className={`${styles.grid} ${styles.gridFixed}`}
                   style={{ '--per-row': allPerRow } as CSSProperties}
                   data-per-row={allPerRow}
                 >
-                  {sortedItems.map((item) => (
-                    <AssignmentCard key={item.id} assignment={item} user={user} onDelete={isTeacher ? onDelete : undefined} />
+                  {allItems.map((item) => (
+                    <AssignmentCard
+                      key={item.id}
+                      assignment={item}
+                      user={user}
+                      onDelete={isTeacher ? onDelete : undefined}
+                      onAccess={isTeacher && item.id != null ? () => setAccessId(item.id ?? null) : undefined}
+                    />
                   ))}
                 </div>
               )}
             </div>
           </div>
         </div>
+      )}
+      {accessLesson && accessId != null && (
+        <LessonAccessDialog
+          key={accessId}
+          lesson={accessLesson}
+          students={accounts.filter((account) => account.role === 'student' && account.id != null)}
+          onSave={(access) => onUpdateAccess(accessId, access)}
+          onClose={() => setAccessId(null)}
+        />
       )}
     </div>
   )

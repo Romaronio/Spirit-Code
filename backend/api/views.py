@@ -307,19 +307,11 @@ class AssignmentViewSet(viewsets.ModelViewSet):
                 if any(str(s).strip().casefold() in subjects for s in a.all_subjects)
             ]
             ids += StudentHomework.objects.filter(student_id__in=user.curated_ids).values_list('assignment_id', flat=True)
-            queryset = queryset.filter(id__in=ids)
+            queryset = queryset.filter(Q(id__in=ids) | Q(allowed_student_id__in=user.curated_ids))
         elif not getattr(user, 'can_review', False):
-            subjects = {str(s).strip().casefold() for s in (getattr(user, 'subjects', None) or []) if str(s).strip()}
-            # Урок виден, если любой из его предметов есть у ученика. Сравниваем в Python:
-            # дополнительные предметы лежат в JSON, а iexact в SQLite не понимает регистр русских букв
-            ids = [
-                a.id for a in Assignment.objects.only('id', 'subject', 'extra_subjects')
-                if any(str(s).strip().casefold() in subjects for s in a.all_subjects)
-            ]
             # В общем созвоне учитель может открыть урок и не из предметов этого ученика
-            if self.action == 'retrieve':
-                ids += [c.assignment_id for c in _student_calls(user) if c.assignment_id]
-            queryset = queryset.filter(id__in=ids)
+            shared_ids = _student_calls(user).values_list('assignment_id', flat=True) if self.action == 'retrieve' else ()
+            queryset = queryset.for_student(user, shared_ids)
         return queryset
 
     def _save_homework(self, request, assignment):
@@ -954,7 +946,7 @@ def _call_recipients(call):
 
 def _notify_call_started(call):
     """Push ученикам: начался урок — нажать и подключиться"""
-    name = call.title or (call.assignment.title if call.assignment_id else '') or call.subject or 'Онлайн-урок'
+    name = call.title or (call.assignment.title if call.assignment_id and call.assignment.published else '') or call.subject or 'Онлайн-урок'
     teacher = call.started_by.name if call.started_by_id else 'Учитель'
     push.send_to(
         _call_recipients(call),
@@ -1036,7 +1028,7 @@ class CallViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retriev
         except livekit.LiveKitNotConfigured as e:
             return Response({'error': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response({
-            'call': CallSerializer(call).data,
+            'call': self.get_serializer(call).data,
             'token': token,
             'url': settings.LIVEKIT_URL,
         })
@@ -1078,7 +1070,9 @@ class CallViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retriev
     @action(detail=True, methods=['get'])
     def answers(self, request, pk=None):
         call = self.get_object()
-        if call.assignment_id is None:
+        if call.assignment_id is None or (
+            not request.user.is_teacher and not call.assignment.available_in_call(request.user)
+        ):
             return Response([])
         data = CallAnswerSerializer(self._call_answers(call, request.user), many=True, context={'request': request}).data
         return Response(data)
@@ -1088,7 +1082,7 @@ class CallViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retriev
     def answer(self, request, pk=None):
         call = self.get_object()  # чужой созвон → 404
         assignment = call.assignment
-        if assignment is None:
+        if assignment is None or not assignment.available_in_call(request.user):
             raise ValidationError({'task': ['Учитель не открыл урок в созвоне']})
         task = str(request.data.get('task', ''))
         if task not in _task_keys(assignment):

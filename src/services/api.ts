@@ -1,6 +1,7 @@
 import type { Account, AnswerComment, Assignment, Call, CallAnswer, Subject, CallJoin, ExamResults, NewCall, LessonFile, Homework, HomeworkFile, NewAssignment, NumberedTask, Payment, TaskFileChanges, PhotoLatexResult, ReviewStatus, StudentHomework, TypingModeSummary, TypingResult, TypingStats, TypingSummary } from "../types";
 import { clearSession, loadToken } from "../utils/session";
 import { prepareAttachments } from "../utils/uploads";
+import type { LessonAccess } from "../types";
 
 // Адрес API. По умолчанию относительный путь: и локально (через прокси Vite),
 // и на сервере (через nginx) запросы идут на тот же адрес, с которого открыт сайт.
@@ -158,6 +159,7 @@ export async function getAssignment(id: number): Promise<Assignment> {
 export async function createAssignment(data: NewAssignment): Promise<Assignment> {
   const formData = new FormData();
   formData.append('title', data.title);
+  formData.append('published', String(data.published));
   formData.append('subject', data.subject);
   if (data.deadline) {
     formData.append('deadline', data.deadline);
@@ -192,6 +194,13 @@ export async function createAssignment(data: NewAssignment): Promise<Assignment>
   }
 
   return fetchAPIFormData<Assignment>('/assignments/', formData, 'POST');
+}
+
+export async function updateLessonAccess(id: number, access: LessonAccess): Promise<Assignment> {
+  return fetchAPI<Assignment>(`/assignments/${id}/`, {
+    method: 'PATCH',
+    body: JSON.stringify(access),
+  });
 }
 
 export async function updateAssignment(

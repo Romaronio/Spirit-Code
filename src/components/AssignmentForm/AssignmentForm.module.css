@@ -43,6 +43,23 @@
   background: var(--accent-hover);
 }
 
+.access {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.access legend {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.accessOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .subjectSection {
   display: flex;
   flex-direction: column;
