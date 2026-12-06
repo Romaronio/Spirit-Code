@@ -11,6 +11,7 @@
 developers.sber.ru, GIGACHAT_SCOPE, GIGACHAT_MODEL. Сертификат GigaChat выдан
 удостоверяющим центром Минцифры, его корневой сертификат лежит в certs/.
 """
+import base64
 import io
 import json
 import re
@@ -29,11 +30,14 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 OAUTH_URL = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth'
 CHAT_URL = 'https://gigachat.devices.sberbank.ru/api/v1/chat/completions'
+YANDEX_OCR_URL = 'https://ocr.api.cloud.yandex.net/ocr/v1/recognizeText'
 
 # Фото с телефона уменьшаем: на 12 Мп Tesseract работает в разы дольше, а точнее не становится
 MAX_IMAGE_SIDE = 3000
 OCR_TIMEOUT = 60
-GIGACHAT_TIMEOUT = 40
+GIGACHAT_TIMEOUT = 38
+GIGACHAT_AUTH_TIMEOUT = 7
+YANDEX_OCR_TIMEOUT = 12
 
 PROMPT = r"""Ниже текст задания, распознанный с фото программой OCR. Оформи его в LaTeX для платформы Spirit Code.
 Правила:
@@ -54,18 +58,27 @@ class PhotoLatexError(Exception):
     """Ошибка, текст которой можно показать учителю"""
 
 
-def prepare_image(uploaded):
-    """Поворачивает фото по EXIF, уменьшает слишком большое и отдаёт PNG"""
+DOCX_TASK_RULES = r"""- На фото может быть несколько самостоятельных задач. Начинай каждую с отдельной строки \zadacha{N}, нумеруй подряд. Пункты одной задачи оставляй вместе. Не придумывай условия или ответы.
+"""
+TASK_HEADING = re.compile(r'(?m)^[ \t]*\\zadacha[ \t]*\{[^}\r\n]*\}[ \t]*')
+TASK_SEPARATOR = re.compile(r'(?m)^[ \t]*\\razdel[ \t]*$')
+
+
+def prepare_image(uploaded, image_format='PNG'):
+    """Поворачивает фото по EXIF и уменьшает слишком большое изображение."""
     try:
-        image = Image.open(uploaded)
-        image = ImageOps.exif_transpose(image)
+        with Image.open(uploaded) as source:
+            image = ImageOps.exif_transpose(source)
+        image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
+        if image.has_transparency_data:
+            rgba = image.convert('RGBA')
+            background = Image.new('RGBA', rgba.size, 'white')
+            image = Image.alpha_composite(background, rgba)
+        out = io.BytesIO()
+        image.convert('L').save(out, format=image_format, quality=92)
+        return out.getvalue()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise PhotoLatexError('Не получилось открыть картинку. Подойдут JPG, PNG, WEBP, BMP.')
-    image = image.convert('L')
-    image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
-    out = io.BytesIO()
-    image.save(out, format='PNG')
-    return out.getvalue()
 
 
 def run_ocr(png):
@@ -90,6 +103,36 @@ def run_ocr(png):
     return re.sub(r'\n{3,}', '\n\n', text).strip()
 
 
+def run_yandex_ocr(jpeg):
+    if not settings.YANDEX_OCR_API_KEY:
+        raise PhotoLatexError('Yandex OCR не настроен: на сервере нет ключа YANDEX_OCR_API_KEY')
+    payload = {
+        'mimeType': 'image/jpeg',
+        'languageCodes': ['ru', 'en'],
+        'model': 'page',
+        'content': base64.b64encode(jpeg).decode('ascii'),
+    }
+    request = urlrequest.Request(YANDEX_OCR_URL, data=json.dumps(payload).encode(), headers={
+        'Authorization': f'Api-Key {settings.YANDEX_OCR_API_KEY}',
+        'Content-Type': 'application/json',
+    }, method='POST')
+    try:
+        with urlrequest.urlopen(request, timeout=YANDEX_OCR_TIMEOUT) as response:
+            data = json.load(response)
+    except HTTPError as error:
+        if error.code == 429:
+            raise PhotoLatexError('Исчерпан лимит Yandex OCR — попробуйте позже') from error
+        if error.code in (401, 403):
+            raise PhotoLatexError('Yandex OCR отклонил запрос — проверьте API-ключ и роль ai.vision.user') from error
+        raise PhotoLatexError(f'Yandex OCR ответил ошибкой {error.code}') from error
+    except (URLError, TimeoutError, OSError, ValueError) as error:
+        raise PhotoLatexError('Не удалось получить ответ от Yandex OCR — попробуйте позже') from error
+    try:
+        return data['result']['textAnnotation'].get('fullText', '').strip()
+    except (KeyError, TypeError, AttributeError) as error:
+        raise PhotoLatexError('Yandex OCR вернул ответ без распознанного текста') from error
+
+
 class GigaChat:
     """Клиент GigaChat: токен живёт 30 минут, берём новый заранее"""
 
@@ -104,14 +147,14 @@ class GigaChat:
             self._ssl = ssl.create_default_context(cafile=str(settings.GIGACHAT_CA_BUNDLE))
         return self._ssl
 
-    def _post(self, url, headers, body):
+    def _post(self, url, headers, body, timeout=GIGACHAT_TIMEOUT):
         # Без системного прокси: GigaChat работает только из России
         opener = urlrequest.build_opener(
             urlrequest.ProxyHandler({}), urlrequest.HTTPSHandler(context=self._context()),
         )
         req = urlrequest.Request(url, data=body, headers=headers, method='POST')
         try:
-            with opener.open(req, timeout=GIGACHAT_TIMEOUT) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read())
         except HTTPError as e:
             if e.code == 429:
@@ -131,7 +174,7 @@ class GigaChat:
                 'RqUID': str(uuid.uuid4()),
                 'Content-Type': 'application/x-www-form-urlencoded',
                 'Accept': 'application/json',
-            }, urlencode({'scope': settings.GIGACHAT_SCOPE}).encode())
+            }, urlencode({'scope': settings.GIGACHAT_SCOPE}).encode(), timeout=GIGACHAT_AUTH_TIMEOUT)
             self._token = data['access_token']
             self._expires_at = data.get('expires_at', 0) / 1000  # приходит в миллисекундах
             return self._token
@@ -147,9 +190,15 @@ class GigaChat:
             'messages': [{'role': 'user', 'content': prompt}],
         }).encode())
         try:
-            return data['choices'][0]['message']['content']
-        except (KeyError, IndexError, TypeError):
+            choice = data['choices'][0]
+            if choice.get('finish_reason') == 'length':
+                raise PhotoLatexError('GigaChat не уместил ответ целиком — разделите фото на части')
+            content = choice['message']['content']
+            if isinstance(content, str) and content.strip():
+                return content
+        except (AttributeError, KeyError, IndexError, TypeError):
             raise PhotoLatexError('GigaChat вернул пустой ответ')
+        raise PhotoLatexError('GigaChat вернул пустой ответ')
 
 
 gigachat = GigaChat()
@@ -181,15 +230,36 @@ def numbers_diff(ocr_text, latex):
     return sorted((source - result).elements(), key=int), sorted((result - source).elements(), key=int)
 
 
-def photo_to_latex(uploaded, number=1):
+def split_latex_tasks(latex):
+    prefix, *sections = TASK_HEADING.split(latex)
+    if sections:
+        sections[0] = prefix + sections[0]
+    else:
+        sections = [prefix]
+    return [body for section in sections if (body := TASK_SEPARATOR.sub('', section).strip())]
+
+
+def photo_to_latex(uploaded, number=1, *, use_yandex=False):
     """Главная функция: фото → {latex, ocr_text, warnings}"""
     if not settings.GIGACHAT_AUTH_KEY:
         raise PhotoLatexError('Распознавание не настроено: на сервере нет ключа GigaChat')
-    ocr_text = run_ocr(prepare_image(uploaded))
+    ocr_text = (run_yandex_ocr(prepare_image(uploaded, 'JPEG')) if use_yandex
+                else run_ocr(prepare_image(uploaded)))
     if len(re.sub(r'\W', '', ocr_text)) < 10:
+        if use_yandex:
+            return {'latex': '', 'ocr_text': ocr_text, 'tasks': [], 'warnings': ['На фото не найден текст задания']}
         raise PhotoLatexError('На фото не найден текст. Попробуйте снимок чётче и ровнее.')
-    latex = unwrap_text_math(clean_answer(gigachat.complete(PROMPT.replace('NUM', str(number)) + ocr_text)))
-    if not latex.startswith('\\zadacha'):
+    prompt = PROMPT.replace('NUM', str(number))
+    if use_yandex:
+        prompt = prompt.removesuffix('Текст:\n') + DOCX_TASK_RULES + '\nТекст:\n'
+    latex = unwrap_text_math(clean_answer(gigachat.complete(prompt + ocr_text)))
+    tasks = None
+    if use_yandex:
+        tasks = split_latex_tasks(latex)
+        if not tasks:
+            return {'latex': '', 'ocr_text': ocr_text, 'tasks': [], 'warnings': ['GigaChat не вернул условия заданий']}
+        latex = '\n\n\\razdel\n\n'.join(f'\\zadacha{{{i}}}\n\n{task}' for i, task in enumerate(tasks, number))
+    elif not latex.startswith('\\zadacha'):
         latex = f'\\zadacha{{{number}}}\n\n{latex}'
 
     warnings = []
@@ -208,4 +278,7 @@ def photo_to_latex(uploaded, number=1):
     if len(re.findall(r'(?<!\\)\$', latex)) % 2:
         warnings.append('Похоже, в тексте есть незакрытая формула (нечётное число знаков $) — '
                         'проверьте предпросмотр.')
-    return {'latex': latex, 'ocr_text': ocr_text, 'warnings': warnings}
+    result = {'latex': latex, 'ocr_text': ocr_text, 'warnings': warnings}
+    if tasks is not None:
+        result['tasks'] = tasks
+    return result

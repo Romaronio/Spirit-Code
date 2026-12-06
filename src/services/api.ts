@@ -67,12 +67,14 @@ async function fetchAPI<T>(
 async function fetchAPIFormData<T>(
   endpoint: string,
   formData: FormData,
-  method: 'POST' | 'PATCH' | 'PUT' = 'POST'
+  method: 'POST' | 'PATCH' | 'PUT' = 'POST',
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     method,
+    signal,
     headers: authHeaders(),
-    body: endpoint === '/photo-latex/' ? formData : await prepareAttachments(formData),
+    body: endpoint === '/photo-latex/' || endpoint === '/docx-photos/' ? formData : await prepareAttachments(formData),
   });
   return handleResponse<T>(response, endpoint);
 }
@@ -461,11 +463,20 @@ export async function getTypingByMode(studentId: number): Promise<TypingModeSumm
 // ============== ФОТО → LATEX ==============
 
 // Учитель: фото задания → LaTeX в стиле Spirit Code (Tesseract + GigaChat на сервере)
-export async function photoToLatex(image: File, number: number): Promise<PhotoLatexResult> {
+export async function photoToLatex(image: File, number: number, options?: { useYandex: boolean; signal: AbortSignal }): Promise<PhotoLatexResult> {
   const formData = new FormData();
   formData.append('image', image);
   formData.append('number', String(number));
-  return fetchAPIFormData<PhotoLatexResult>('/photo-latex/', formData, 'POST');
+  if (options?.useYandex) formData.append('ocr', 'yandex');
+  return fetchAPIFormData<PhotoLatexResult>('/photo-latex/', formData, 'POST', options?.signal);
+}
+
+export async function getDocxPhotos(document: File, signal: AbortSignal) {
+  const formData = new FormData();
+  formData.append('document', document);
+  return fetchAPIFormData<{ photos: { index: number; content: string }[]; warnings: string[] }>(
+    '/docx-photos/', formData, 'POST', signal,
+  );
 }
 
 // ============== ПРЕДМЕТЫ ==============

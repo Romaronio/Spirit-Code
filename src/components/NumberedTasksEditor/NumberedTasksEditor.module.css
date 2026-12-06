@@ -109,6 +109,47 @@
   min-height: 0;
 }
 
+.docxImport {
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.docxControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.docxButton {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.docxButton:not(:disabled):hover {
+  border-color: var(--accent);
+}
+
+.docxButton:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.docxWarnings {
+  max-height: 100px;
+  margin: 6px 0 0;
+  padding-inline-start: 20px;
+  overflow: auto;
+  color: var(--danger);
+  font-size: 13px;
+}
+
 .tabs {
   display: flex;
   flex-direction: column;

@@ -226,8 +226,9 @@ export interface TypingModeSummary extends TypingStatsSummary {
 // Ответ распознавания фото задания (POST /api/photo-latex/)
 export interface PhotoLatexResult {
   latex: string
-  ocr_text: string // текст, который прочитал Tesseract — для сверки
+  ocr_text: string // распознанный текст для сверки
   warnings: string[]
+  tasks?: string[] // отдельные тела задач при импорте DOCX
 }
 
 // Созвон-урок (LiveKit)

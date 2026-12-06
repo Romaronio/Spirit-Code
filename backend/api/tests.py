@@ -1391,6 +1391,72 @@ class PhotoLatexTests(AuthTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('ключа GigaChat', response.data['error'])
 
+    @override_settings(YANDEX_OCR_API_KEY='ocr-test-key')
+    def test_docx_preserves_photo_order_and_ignores_external_links(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from zipfile import ZipFile
+        from PIL import Image
+
+        package = BytesIO()
+        with ZipFile(package, 'w') as archive:
+            archive.writestr('word/document.xml', '''
+                <document xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                    <a:blip r:embed="second"/><a:blip r:embed="external"/><a:blip r:embed="first"/>
+                </document>''')
+            archive.writestr('word/_rels/document.xml.rels', '''
+                <Relationships>
+                    <Relationship Id="first" Type="x/image" Target="media/image1.png"/>
+                    <Relationship Id="second" Type="x/image" Target="media/image2.png"/>
+                    <Relationship Id="external" Type="x/image" TargetMode="External" Target="https://example.com/image.png"/>
+                </Relationships>''')
+            for index in (1, 2):
+                image = BytesIO()
+                Image.new('RGB', (40 * index, 20), 'white').save(image, format='PNG')
+                archive.writestr(f'word/media/image{index}.png', image.getvalue())
+
+        def upload():
+            return self.client.post('/api/docx-photos/', {
+                'document': SimpleUploadedFile('tasks.docx', package.getvalue()),
+            }, format='multipart')
+
+        self.login_as(self.anna)
+        self.assertEqual(upload().status_code, 403)
+        self.login_as(self.teacher)
+        response = upload()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['warnings'], [])
+        sizes = []
+        for photo in response.data['photos']:
+            with Image.open(BytesIO(b64decode(photo['content']))) as image:
+                sizes.append(image.size)
+        self.assertEqual(sizes, [(80, 20), (40, 20)])
+
+    @override_settings(YANDEX_OCR_API_KEY='ocr-test-key')
+    def test_yandex_photo_becomes_separate_tasks(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from unittest.mock import patch
+
+        text = 'Найдите сумму 12 и 15. Вычислите произведение 8 и 9.'
+        self.complete.return_value = (
+            '\\zadacha{1}\nНайдите сумму $12$ и $15$.\n\\razdel\n'
+            '\\zadacha{2}\nВычислите произведение $8$ и $9$.'
+        )
+        body = json.dumps({'result': {'textAnnotation': {'fullText': text}}}).encode()
+        self.login_as(self.teacher)
+        with patch('api.photo_latex.urlrequest.urlopen', return_value=BytesIO(body)) as yandex:
+            response = self.upload(ocr='yandex')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['tasks'], ['Найдите сумму $12$ и $15$.', 'Вычислите произведение $8$ и $9$.'])
+        self.assertEqual(response.data['warnings'], [])
+        self.assertIn(text, self.complete.call_args.args[0])
+        request = yandex.call_args.args[0]
+        self.assertEqual(request.get_header('Authorization'), 'Api-Key ocr-test-key')
+        self.assertTrue(b64decode(json.loads(request.data)['content']).startswith(b'\xff\xd8'))
+        self.ocr.assert_not_called()
+
 
 class UpdatesTests(AuthTestCase):
     def test_version_grows_on_answer(self):

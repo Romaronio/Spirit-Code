@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import styles from './NumberedTasksEditor.module.css'
 import LatexEditor from '../LatexEditor/LatexEditor'
 import type { DocFile } from '../LatexDocument/LatexDocument'
@@ -6,6 +6,9 @@ import type { NumberedTask } from '../../types'
 import { parseLatex } from '../../utils/latex'
 import { taskNumberTitle } from '../../utils/taskNumbers'
 import { ACCEPT, EMPTY_TASK_FILES, pickFiles, type TaskFilesDraft } from '../../utils/uploads'
+import { getDocxPhotos, photoToLatex } from '../../services/api'
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 // Сохранённый файл урока или ДЗ; с task_number — файл к этому номеру
 type AttachedFile = DocFile & { id?: number | string; task_number?: number | null }
@@ -94,7 +97,19 @@ function NumberedTasksWindow({
 }: WindowProps) {
   const [newNumber, setNewNumber] = useState('')
   const [error, setError] = useState('')
+  const [docxProgress, setDocxProgress] = useState('')
+  const [docxWarnings, setDocxWarnings] = useState<string[]>([])
+  const [docxSummary, setDocxSummary] = useState('')
+  const docxInput = useRef<HTMLInputElement>(null)
+  const docxImport = useRef<AbortController | null>(null)
   const task = value.find((t) => t.number === current)
+  const latestValue = useRef(value)
+
+  useEffect(() => {
+    latestValue.current = value
+  }, [value])
+
+  useEffect(() => () => docxImport.current?.abort(), [])
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -121,7 +136,9 @@ function NumberedTasksWindow({
       onSelect(number)
       return
     }
-    onChange(sortTasks([...value, newTask(number, homework)]))
+    const next = sortTasks([...latestValue.current, newTask(number, homework)])
+    latestValue.current = next
+    onChange(next)
     onSelect(number)
     setNewNumber('')
     setError('')
@@ -130,7 +147,8 @@ function NumberedTasksWindow({
   function handleRemove(t: NumberedTask) {
     const hasContent = !isEmpty(t, countFiles(t.number, files, taskFiles)) || t.answer?.trim()
     if (hasContent && !window.confirm(`Удалить ${taskNumberTitle(t.number)} вместе с его LaTeX, ответом и файлами?`)) return
-    const rest = value.filter((x) => x.number !== t.number)
+    const rest = latestValue.current.filter((x) => x.number !== t.number)
+    latestValue.current = rest
     onChange(rest)
     onSelect(rest[0]?.number ?? 0)
     // Новые файлы номера больше не нужны; сохранённые сервер удалит вместе с номером
@@ -141,12 +159,77 @@ function NumberedTasksWindow({
     }
   }
 
-  // Распознавание фото возвращает текст через несколько секунд — за это время учитель
-  // мог поправить другие номера, поэтому правим свежий список, а не тот, что был при вызове
-  const latestValue = useRef(value)
-  useEffect(() => {
-    latestValue.current = value
-  }, [value])
+  function appendDocxTasks(bodies: string[], emptyNumber?: number) {
+    const tasks = latestValue.current
+    const empty = tasks.find((item) => item.number === emptyNumber && !item.answer?.trim()
+      && isEmpty(item, countFiles(item.number, files, taskFiles)))
+    let number = Math.max(0, ...tasks.map((item) => item.number))
+    if (number + bodies.length - (empty ? 1 : 0) > 999) {
+      throw new Error('В окне закончились свободные номера после последнего задания')
+    }
+    const imported = bodies.map((body, index) => {
+      const item = index === 0 && empty ? empty : newTask(++number, homework)
+      return { ...item, latex: `\\zadacha{${item.number}}\n\n${body}` }
+    })
+    const next = sortTasks([...tasks.filter((item) => item !== empty), ...imported])
+    latestValue.current = next
+    onChange(next)
+    return imported[0].number
+  }
+
+  async function importDocx(documents: File[]) {
+    if (docxImport.current || documents.length === 0) return
+    const controller = new AbortController()
+    docxImport.current = controller
+    const { signal } = controller
+    const warnings: string[] = []
+    let added = 0
+    let location = ''
+    setDocxWarnings([])
+    setDocxSummary('')
+
+    try {
+      for (const document of documents) {
+        location = document.name
+        setDocxProgress(`${location}: извлекаю фотографии…`)
+        const { photos, warnings: extractionWarnings } = await getDocxPhotos(document, signal)
+        warnings.push(...extractionWarnings.map((warning) => `${location}: ${warning}`))
+        for (const [position, photo] of photos.entries()) {
+          if (signal.aborted) return
+          location = `${document.name}, фото ${photo.index}`
+          setDocxProgress(`${document.name}: распознаю фото ${position + 1} из ${photos.length}…`)
+          const bytes = Uint8Array.from(atob(photo.content), (char) => char.charCodeAt(0))
+          const image = new File([bytes], `photo-${photo.index}.jpg`, { type: 'image/jpeg' })
+          const result = await photoToLatex(image, 1, { useYandex: true, signal })
+          if (signal.aborted) return
+          if (!result.tasks) throw new Error('Сервер не вернул отдельные задания для DOCX')
+          warnings.push(...result.warnings.map((warning) => `${location}: ${warning}`))
+          if (result.tasks.length > 0) {
+            const first = appendDocxTasks(result.tasks, added === 0 ? current : undefined)
+            if (added === 0) onSelect(first)
+            added += result.tasks.length
+          }
+        }
+      }
+    } catch (failure) {
+      warnings.push(`${location}: ${failure instanceof Error ? failure.message : 'не удалось импортировать'}`)
+    } finally {
+      docxImport.current = null
+      if (!signal.aborted) {
+        setDocxWarnings(warnings)
+        setDocxSummary(`Добавлено заданий: ${added}`)
+        setDocxProgress('')
+      }
+    }
+  }
+
+  function handleDocxDrop(event: DragEvent<HTMLDivElement>) {
+    const documents = Array.from(event.dataTransfer.files).filter((file) => /\.docx$/i.test(file.name))
+    if (documents.length === 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    void importDocx(documents)
+  }
 
   function handleLatex(number: number, latex: string) {
     const next = latestValue.current.map((t) => (t.number === number ? { ...t, latex } : t))
@@ -178,12 +261,41 @@ function NumberedTasksWindow({
 
   return (
     <div className={styles.overlay} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={styles.window} role="dialog" aria-modal="true" aria-label="Задания по номерам">
+      <div className={styles.window} role="dialog" aria-modal="true" aria-label="Задания по номерам"
+        onDragOverCapture={(event) => {
+          if (!event.dataTransfer.types.includes('Files')) return
+          event.preventDefault()
+          if (Array.from(event.dataTransfer.items).some((item) => item.type === DOCX_MIME)) {
+            event.dataTransfer.dropEffect = docxImport.current ? 'none' : 'copy'
+            event.stopPropagation()
+          }
+        }}
+        onDropCapture={handleDocxDrop}>
         <div className={styles.windowHeader}>
           <h2>Задания по номерам</h2>
           <button type="button" className={styles.done} onClick={onClose}>
             Готово
           </button>
+        </div>
+
+        <div className={styles.docxImport}>
+          <div className={styles.docxControls}>
+            <button type="button" className={styles.docxButton} disabled={!!docxProgress} onClick={() => docxInput.current?.click()}>
+              Загрузить DOCX
+            </button>
+            <input ref={docxInput} type="file" accept={`.docx,${DOCX_MIME}`} multiple className={styles.hiddenInput}
+              onChange={(event) => {
+                const documents = Array.from(event.target.files ?? [])
+                event.target.value = ''
+                void importDocx(documents)
+              }} />
+            <span className={styles.hint} role="status">{docxProgress || docxSummary || 'Или перетащите DOCX в это окно'}</span>
+          </div>
+          {docxWarnings.length > 0 && (
+            <ul className={styles.docxWarnings} aria-label="Замечания к импорту DOCX">
+              {docxWarnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}
+            </ul>
+          )}
         </div>
 
         <div className={styles.body}>

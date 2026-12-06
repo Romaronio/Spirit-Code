@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.views import APIView
 from .answer_check import snapshot_answers
+from .docx_photos import MAX_DOCX_BYTES, extract_docx_photos
 from .exam import exam_over, finish_exam, is_exam
 from .models import MAX_LATEX_LENGTH, Account, AnswerComment, Assignment, AuthToken, Call, CallAnswer, CallAnswerFile, DataVersion, LessonFile, PushSubscription, Subject, Homework, HomeworkFile, Payment, StudentHomework, StudentHomeworkFile, TypingResult
 from . import livekit, push
@@ -912,7 +913,27 @@ class PhotoLatexView(APIView):
         number = request.data.get('number', '1')
         number = int(number) if str(number).isdigit() and 0 < int(number) < 1000 else 1
         try:
-            return Response(photo_to_latex(image, number))
+            return Response(photo_to_latex(image, number, use_yandex=request.data.get('ocr') == 'yandex'))
+        except PhotoLatexError as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class DocxPhotosView(APIView):
+    permission_classes = [IsTeacher]
+    parser_classes = [MultiPartParser]
+    throttle_scope = 'photo_latex'
+
+    def post(self, request):
+        document = request.FILES.get('document')
+        if not document or not document.name.lower().endswith('.docx'):
+            return Response({'error': 'Прикрепите файл DOCX'}, status=status.HTTP_400_BAD_REQUEST)
+        if not settings.YANDEX_OCR_API_KEY or not settings.GIGACHAT_AUTH_KEY:
+            return Response({'error': 'Для импорта DOCX настройте ключи YANDEX_OCR_API_KEY и GIGACHAT_AUTH_KEY на сервере'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if document.size > MAX_DOCX_BYTES:
+            return Response({'error': 'Размер DOCX превышает 45 МБ'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            return Response(extract_docx_photos(document))
         except PhotoLatexError as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 

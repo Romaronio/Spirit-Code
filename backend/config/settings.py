@@ -202,6 +202,8 @@ GIGACHAT_MODEL = os.environ.get('GIGACHAT_MODEL', 'GigaChat-2-Max')
 # Корневой и промежуточный сертификаты Минцифры (с gu-st.ru) — ими подписан сертификат GigaChat
 GIGACHAT_CA_BUNDLE = BASE_DIR / 'certs' / 'russian_trusted_ca.pem'
 TESSERACT_CMD = os.environ.get('TESSERACT_CMD', 'tesseract')
+# Секретный API-ключ сервисного аккаунта Yandex Cloud с ролью ai.vision.user
+YANDEX_OCR_API_KEY = os.environ.get('YANDEX_OCR_API_KEY', '').strip()
 
 # Созвоны (LiveKit). Ключ и секрет — те же, что в конфиге livekit-server.
 # LIVEKIT_URL — адрес для браузера (wss://…); пусто — тот же сайт по пути /livekit
