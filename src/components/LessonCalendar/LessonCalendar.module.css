@@ -13,50 +13,23 @@
   backdrop-filter: blur(16px);
 }
 
-/* На телефоне — во всю ширину */
 @media (max-width: 700px) {
   .calendar {
     max-width: none;
   }
 }
 
-.header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+@media (max-width: 600px) {
+  .calendar {
+    display: none;
+  }
 }
 
 .monthControls {
   display: flex;
-  flex: 1 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-}
-
-.allButton {
-  min-height: 36px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.allButton:hover {
-  border-color: var(--accent);
-}
-
-@media (max-width: 700px) {
-  .monthControls {
-    flex-basis: 100%;
-  }
 }
 
 .month {

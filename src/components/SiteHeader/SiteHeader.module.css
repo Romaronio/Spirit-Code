@@ -66,6 +66,10 @@
   background: var(--surface-2);
 }
 
+.shortLabel {
+  display: none;
+}
+
 /* Открытый раздел — белая кнопка с оранжевой рамкой; остальные кнопки шапки — оранжевые */
 .navActive,
 .navActive:hover {
@@ -169,7 +173,7 @@
 }
 
 @media (max-width: 600px) {
-  /* Телефон: сверху логотип и «Выйти», ниже — кнопки ровной сеткой по 2 в ряд */
+  /* Телефон: сверху логотип и «Выйти», ниже — прокручиваемая строка навигации */
   .topbarInner {
     gap: 12px;
     padding: 12px 16px;
@@ -200,20 +204,36 @@
 
   .nav {
     order: 3;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
+    flex-wrap: nowrap;
+    gap: 4px;
+    min-width: 0;
     width: 100%;
+    padding: 2px;
+    overflow-x: auto;
+  }
+
+  .fullLabel {
+    display: none;
+  }
+
+  .shortLabel {
+    display: inline;
   }
 
   .navLink {
+    flex-shrink: 0;
     justify-content: center;
-    min-height: 44px;
-    padding: 10px 8px;
+    gap: 4px;
+    min-height: 36px;
+    padding: 4px 7px;
+    border-radius: 9px;
+    font-size: 12px;
   }
 
-  /* Нечётная последняя кнопка (обычно выбор курса) — на всю ширину */
-  .nav > :last-child:nth-child(odd) {
-    grid-column: 1 / -1;
+  .mistakesCount,
+  .mistakesZero {
+    min-width: 16px;
+    padding: 1px 4px;
+    font-size: 11px;
   }
 }

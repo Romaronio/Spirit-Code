@@ -233,9 +233,12 @@
     padding: 24px 16px 64px;
   }
 
-  .welcome,
-  .progressCard {
+  .welcome {
     padding: 24px;
+  }
+
+  .progressCard {
+    display: none;
   }
 
   .greeting {

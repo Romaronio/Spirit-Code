@@ -44,21 +44,6 @@
   opacity: 0.75;
 }
 
-/* Телефон: кнопка курса во всю ячейку сетки шапки, текст по центру */
-@media (max-width: 600px) {
-  .button {
-    justify-content: center;
-    width: 100%;
-    max-width: none;
-    min-height: 44px;
-  }
-
-  .menu {
-    right: 0;
-    max-width: none;
-  }
-}
-
 .menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -78,6 +63,32 @@
   background: var(--surface);
   box-shadow: var(--shadow);
   list-style: none;
+}
+
+@media (max-width: 600px) {
+  .root {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  .button {
+    gap: 4px;
+    max-width: 100%;
+    min-height: 36px;
+    padding: 4px 7px;
+    border-radius: 9px;
+    font-size: 12px;
+  }
+
+  /* backdrop-filter шапки задаёт блок отсчёта для меню вне области прокрутки */
+  .menu {
+    position: fixed;
+    top: calc(100% + 6px);
+    right: 16px;
+    left: 16px;
+    min-width: 0;
+    max-width: none;
+  }
 }
 
 .option {

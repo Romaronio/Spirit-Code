@@ -258,11 +258,7 @@ function AssignmentForm({ onAdd, subjects, onDeleteSubject, items }: AssignmentF
                 onChange={(e) => setNewTopic(e.target.value)}
               />
             )}
-            <span className={styles.hint}>
-              {isExam
-                ? `Пробники по умолчанию — в папке «${EXAMS_TOPIC}».`
-                : 'Подбирается по названию: «26 задание урок 3» → «№26». Можно выбрать другую.'}
-            </span>
+            {isExam && <span className={styles.hint}>Пробники по умолчанию — в папке «{EXAMS_TOPIC}».</span>}
           </label>
 
           <label className={styles.label}>

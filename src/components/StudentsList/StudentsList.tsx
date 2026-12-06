@@ -70,6 +70,10 @@ function StudentCarousel({ students, items, initialStudentId, onOpenStudent }: {
     centerCard(track.current, position, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')
   }
 
+  function rememberStudent(id?: number) {
+    if (id != null) onOpenStudent?.(id)
+  }
+
   return (
     <>
       <div className={styles.stage}>
@@ -98,16 +102,16 @@ function StudentCarousel({ students, items, initialStudentId, onOpenStudent }: {
           }}>
           {students.map((student, position) => (
             <li key={student.id}>
-              <button type="button" className={styles.choice}
+              <Link to={`/student/${student.id}`} className={styles.choice}
                 aria-label={`${student.name}. Домашних работ на проверку: ${stats[position].pending}`}
                 aria-current={position === index ? 'true' : undefined}
-                onClick={() => go(position)}>
+                onClick={() => rememberStudent(student.id)}>
                 <span className={styles.badge} title="Домашних работ на проверку">{stats[position].pending}</span>
                 <span className={styles.avatar} aria-hidden="true">
                   {student.name.trim().charAt(0).toUpperCase()}
                 </span>
                 <strong>{student.name}</strong>
-              </button>
+              </Link>
             </li>
           ))}
         </ul>
@@ -116,9 +120,7 @@ function StudentCarousel({ students, items, initialStudentId, onOpenStudent }: {
       </div>
       <p className={styles.counter}>{index + 1} из {students.length}</p>
       <div aria-live="polite">
-        <StudentCard student={student} stats={stats[index]} onOpen={() => {
-          if (student.id != null) onOpenStudent?.(student.id)
-        }} />
+        <StudentCard student={student} stats={stats[index]} onOpen={() => rememberStudent(student.id)} />
       </div>
     </>
   )

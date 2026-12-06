@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import styles from './AssignmentPage.module.css'
 import panel from '../../components/AnswersPanel/AnswersPanel.module.css'
@@ -53,6 +53,7 @@ const NO_FIGURES: NonNullable<Assignment['figures']> = []
 
 function AssignmentPage({ user, items, accounts, onUpdate, onSubmitStudentHomework, onReview, commentActions, onOpen }: PageProps) {
   const { id } = useParams()
+  const [searchParams] = useSearchParams()
 
   // При открытии подгружаем задание заново, чтобы ссылки на файлы были свежими
   useEffect(() => {
@@ -64,11 +65,18 @@ function AssignmentPage({ user, items, accounts, onUpdate, onSubmitStudentHomewo
   }
 
   const assignment = items.find((item) => item.id === Number(id))
+  const fromStudent = searchParams.get('fromStudent')
+  const returnToStudent = canReview(user.role) && fromStudent !== null && /^[1-9]\d*$/.test(fromStudent)
+  const backLink = (
+    <Link to={returnToStudent ? `/student/${fromStudent}` : '/home'} state={user} className={styles.back}>
+      {returnToStudent ? '← К профилю ученика' : '← Ко всем заданиям'}
+    </Link>
+  )
 
   if (!assignment) {
     return (
       <div className={styles.page}>
-        <Link to="/home" state={user} className={styles.back}>← Ко всем заданиям</Link>
+        {backLink}
         <p>Задание не найдено</p>
       </div>
     )
@@ -78,6 +86,7 @@ function AssignmentPage({ user, items, accounts, onUpdate, onSubmitStudentHomewo
     <FiguresContext.Provider value={assignment.figures ?? NO_FIGURES}>
       <AssignmentDetails
         assignment={assignment}
+        backLink={backLink}
         user={user}
         studentId={user.id ?? accounts.find((account) => normalize(account.name) === normalize(user.name))?.id}
         students={accounts.filter((a) => a.role === 'student' && (
@@ -94,6 +103,7 @@ function AssignmentPage({ user, items, accounts, onUpdate, onSubmitStudentHomewo
 
 interface DetailsProps {
   assignment: Assignment
+  backLink: ReactNode
   user: User
   studentId?: number
   students: Account[] // ученики, которым виден урок
@@ -103,7 +113,7 @@ interface DetailsProps {
   commentActions?: CommentActions
 }
 
-function AssignmentDetails({ assignment, user, studentId, students, onUpdate, onSubmitStudentHomework, onReview, commentActions }: DetailsProps) {
+function AssignmentDetails({ assignment, backLink, user, studentId, students, onUpdate, onSubmitStudentHomework, onReview, commentActions }: DetailsProps) {
   const canEdit = user.role === 'teacher' // менять урок может только учитель
   const isReviewer = canReview(user.role) // учитель и куратор видят ответы учеников и проверяют их
 
@@ -383,7 +393,7 @@ function AssignmentDetails({ assignment, user, studentId, students, onUpdate, on
 
   return (
     <div className={styles.page}>
-      <Link to="/home" state={user} className={styles.back}>← Ко всем заданиям</Link>
+      {backLink}
 
       <div className={styles.layout}>
         <div className={`${styles.card} ${openAnswerOf !== null && peekView ? styles.cardHidden : ''}`}>

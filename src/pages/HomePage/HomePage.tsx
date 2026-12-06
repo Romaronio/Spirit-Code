@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import styles from './HomePage.module.css'
 import type { Account, Assignment, CommentActions, LessonAccess, NewAssignment, ReviewStatus, Subject, User } from '../../types'
 import AssignmentCard from '../../components/AssignmentCard/AssignmentCard'
@@ -66,10 +66,21 @@ function HomePage({
 }: Props) {
   // Открытая переписка (у учителя): показывается вместо колонки с заданиями
   const [openChat, setOpenChat] = useState<{ assignmentId: number; answerId: number } | null>(null)
-  // Окно «Все задания» (у учителя)
-  const [showAll, setShowAll] = useState(false)
-  const [accessId, setAccessId] = useState<number | null>(null)
+  // Параметр позволяет открыть окно и из шапки тренажёра.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { key: locationKey } = useLocation()
+  const showAll = canReview(user?.role) && searchParams.get('assignments') === 'all'
+  const [access, setAccess] = useState<{ id: number; locationKey: string } | null>(null)
+  const accessId = access?.locationKey === locationKey ? access.id : null
   const accessLesson = showAll && user?.role === 'teacher' ? items.find((item) => item.id === accessId) : undefined
+  const closeAssignments = useCallback(() => {
+    setAccess(null)
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params)
+      next.delete('assignments')
+      return next
+    }, { replace: true })
+  }, [setSearchParams])
   // Ученику: «Работа над ошибками» вместо уроков (оранжевая кнопка «РНО» рядом с выбором курса)
   const [showMistakes, setShowMistakes] = useState(false)
   const closeChat = useCallback(() => setOpenChat(null), [])
@@ -99,7 +110,7 @@ function HomePage({
   useEffect(() => {
     if (!showAll) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !accessLesson) setShowAll(false)
+      if (e.key === 'Escape' && !accessLesson) closeAssignments()
     }
     document.addEventListener('keydown', onKey)
     const overflow = document.body.style.overflow
@@ -108,7 +119,7 @@ function HomePage({
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = overflow
     }
-  }, [showAll, accessLesson])
+  }, [showAll, accessLesson, closeAssignments])
 
   if (!user) {
     return <Navigate to="/" replace />
@@ -305,7 +316,7 @@ function HomePage({
             {user.role === 'student' && <PushBanner />}
           </div>
           {/* Календарь занятий: у ученика — по выбранному предмету, у учителя и куратора — все уроки */}
-          <LessonCalendar lessons={visibleItems} onShowAll={isReviewer ? () => setShowAll(true) : undefined} />
+          <LessonCalendar lessons={visibleItems} />
           {!isTeacher && (
             <div className={styles.progressCard}>
               <ProgressDonut done={acceptedCount} total={visibleItems.length} size={120} />
@@ -378,7 +389,7 @@ function HomePage({
       </main>
 
       {showAll && (
-        <div className={styles.modalBackdrop} onClick={() => setShowAll(false)}>
+        <div className={styles.modalBackdrop} onClick={closeAssignments}>
           <div
             className={styles.modal}
             role="dialog"
@@ -395,7 +406,7 @@ function HomePage({
                 type="button"
                 className={styles.modalClose}
                 aria-label="Закрыть"
-                onClick={() => setShowAll(false)}
+                onClick={closeAssignments}
               >
                 ×
               </button>
@@ -409,15 +420,18 @@ function HomePage({
                   style={{ '--per-row': allPerRow } as CSSProperties}
                   data-per-row={allPerRow}
                 >
-                  {allItems.map((item) => (
-                    <AssignmentCard
-                      key={item.id}
-                      assignment={item}
-                      user={user}
-                      onDelete={isTeacher ? onDelete : undefined}
-                      onAccess={isTeacher && item.id != null ? () => setAccessId(item.id ?? null) : undefined}
-                    />
-                  ))}
+                  {allItems.map((item) => {
+                    const id = item.id
+                    return (
+                      <AssignmentCard
+                        key={id}
+                        assignment={item}
+                        user={user}
+                        onDelete={isTeacher ? onDelete : undefined}
+                        onAccess={isTeacher && id != null ? () => setAccess({ id, locationKey }) : undefined}
+                      />
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -430,7 +444,7 @@ function HomePage({
           lesson={accessLesson}
           students={accounts.filter((account) => account.role === 'student' && account.id != null)}
           onSave={(access) => onUpdateAccess(accessId, access)}
-          onClose={() => setAccessId(null)}
+          onClose={() => setAccess(null)}
         />
       )}
     </div>

@@ -150,7 +150,7 @@ function StudentPage({ user, items, accounts }: Props) {
               const answered = taskAnswerCount(answer)
               return (
                 <li key={lesson.id} className={styles.lessonItem}>
-                  <Link to={`/assignment/${lesson.id}`} className={styles.lesson}>
+                  <Link to={`/assignment/${lesson.id}?fromStudent=${studentId}`} className={styles.lesson}>
                     <div className={styles.lessonText}>
                       <span className={styles.lessonTitle}>{lesson.title}</span>
                       <span className={styles.muted}>

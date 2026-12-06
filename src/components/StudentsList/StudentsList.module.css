@@ -99,6 +99,7 @@
   border-radius: 14px;
   background: var(--surface);
   color: var(--text);
+  text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
   opacity: 0.55;

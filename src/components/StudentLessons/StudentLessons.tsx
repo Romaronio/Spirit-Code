@@ -29,39 +29,31 @@ export function MistakesList({
   return (
     <div className={styles.wrap}>
       <div className={styles.folderBar}>
-        <button type="button" className={styles.back} onClick={onClose}>
+        <button type="button" className={`${styles.back} ${styles.backToLessons}`} onClick={onClose}>
           ← К урокам
         </button>
-        <h3 className={styles.folderTitle}>🔁 Работа над ошибками</h3>
       </div>
       {mistakes.length === 0 ? (
         <p className={styles.allFixed}>Все ошибки исправлены — так держать!</p>
-      ) : (
-        <>
-          <p className={styles.hint}>
-            Открой номер, исправь ответ и нажми «Отправить ответ» — верно решённый номер уйдёт из списка.
-          </p>
-          {renderGrid(
-            mistakes.map(({ lesson, key }) => (
-              <div key={`${lesson.id}-${key}`} className={card.cardWrapper}>
-                <Link
-                  to={`/assignment/${lesson.id}?task=${encodeURIComponent(key)}`}
-                  className={`${card.card} ${card.cardLink} ${card.needsWork} ${styles.folderCard}`}
-                >
-                  <div className={card.top}>
-                    <span className={card.subject}>🔁 Ошибка</span>
-                    <span className={styles.badgeFix}>неверно</span>
-                  </div>
-                  <h3 className={card.title}>{answerKeyTitle(key)}</h3>
-                  <div className={card.footer}>
-                    <span className={card.deadline} title={lesson.title}>{lesson.title}</span>
-                    <span className={card.open}>Решить →</span>
-                  </div>
-                </Link>
+      ) : renderGrid(
+        mistakes.map(({ lesson, key }) => (
+          <div key={`${lesson.id}-${key}`} className={card.cardWrapper}>
+            <Link
+              to={`/assignment/${lesson.id}?task=${encodeURIComponent(key)}`}
+              className={`${card.card} ${card.cardLink} ${card.needsWork} ${styles.folderCard}`}
+            >
+              <div className={card.top}>
+                <span className={card.subject}>🔁 Ошибка</span>
+                <span className={styles.badgeFix}>неверно</span>
               </div>
-            )),
-          )}
-        </>
+              <h3 className={card.title}>{answerKeyTitle(key)}</h3>
+              <div className={card.footer}>
+                <span className={card.deadline} title={lesson.title}>{lesson.title}</span>
+                <span className={card.open}>Решить →</span>
+              </div>
+            </Link>
+          </div>
+        )),
       )}
     </div>
   )
