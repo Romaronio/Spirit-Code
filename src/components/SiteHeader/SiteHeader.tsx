@@ -2,9 +2,10 @@ import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import styles from './SiteHeader.module.css'
 import type { User } from '../../types'
-import { promptInstall, useCanInstall } from '../../utils/install'
+import { promptInstall, useInstallMode, type InstallPlatform } from '../../utils/install'
 import { canReview } from '../../utils/roles'
 import StartLessonDialog, { type LessonStartOptions } from '../CallsBar/StartLessonDialog'
+import InstallHelpDialog from './InstallHelpDialog'
 
 // Раздел, который сейчас открыт, — его кнопка белая, остальные оранжевые
 export type SiteSection = 'home' | 'mistakes' | 'typing'
@@ -21,9 +22,9 @@ interface Props {
 
 // Шапка сайта во всю ширину: логотип, разделы, «Установить приложение», «Выйти»
 function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes, lessonStartOptions }: Props) {
-  // Кнопка «Установить приложение» — пока сайт не установлен и браузер это умеет
-  const canInstall = useCanInstall()
+  const installMode = useInstallMode()
   const isReviewer = canReview(user.role)
+  const [installHelp, setInstallHelp] = useState<InstallPlatform | null>(null)
   const [showLessonDialog, setShowLessonDialog] = useState(false)
   const navClass = (section: SiteSection) =>
     `${styles.navLink} ${current === section ? styles.navActive : styles.navAccent}`
@@ -81,12 +82,15 @@ function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes
             </button>
           )}
         </nav>
-        {canInstall && (
+        {installMode && (
           <button
             type="button"
             className={styles.install}
-            onClick={() => void promptInstall()}
-            title="Ярлык на рабочем столе и отдельное окно, как у обычной программы"
+            aria-haspopup="dialog"
+            onClick={() => {
+              if (installMode === 'prompt') void promptInstall()
+              else setInstallHelp(installMode)
+            }}
           >
             ⤓ Установить приложение
           </button>
@@ -95,6 +99,7 @@ function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes
           Выйти
         </button>
       </div>
+      {installHelp && <InstallHelpDialog platform={installHelp} onClose={() => setInstallHelp(null)} />}
       {user.role === 'teacher' && lessonStartOptions && showLessonDialog && (
         <StartLessonDialog {...lessonStartOptions} onClose={() => setShowLessonDialog(false)} />
       )}
