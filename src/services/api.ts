@@ -74,7 +74,7 @@ async function fetchAPIFormData<T>(
     method,
     signal,
     headers: authHeaders(),
-    body: endpoint === '/photo-latex/' || endpoint === '/docx-photos/' ? formData : await prepareAttachments(formData),
+    body: ['/photo-latex/', '/docx-photos/', '/paddle-ocr/'].includes(endpoint) ? formData : await prepareAttachments(formData),
   });
   return handleResponse<T>(response, endpoint);
 }
@@ -463,20 +463,83 @@ export async function getTypingByMode(studentId: number): Promise<TypingModeSumm
 // ============== ФОТО → LATEX ==============
 
 // Учитель: фото задания → LaTeX в стиле Spirit Code (Tesseract + GigaChat на сервере)
-export async function photoToLatex(image: File, number: number, options?: { useYandex: boolean; signal: AbortSignal }): Promise<PhotoLatexResult> {
+export type ArchiveCounts = Record<string, Record<string, number>>;
+
+export async function photoToLatex(
+  image: File, number: number, options?: { useYandex: boolean; signal: AbortSignal; archives?: ArchiveCounts[] },
+): Promise<PhotoLatexResult> {
   const formData = new FormData();
   formData.append('image', image);
   formData.append('number', String(number));
   if (options?.useYandex) formData.append('ocr', 'yandex');
+  if (options?.archives?.length) formData.append('archives', JSON.stringify(options.archives));
   return fetchAPIFormData<PhotoLatexResult>('/photo-latex/', formData, 'POST', options?.signal);
 }
 
 export async function getDocxPhotos(document: File, signal: AbortSignal) {
   const formData = new FormData();
   formData.append('document', document);
-  return fetchAPIFormData<{ photos: { index: number; content: string }[]; warnings: string[] }>(
+  return fetchAPIFormData<{
+    photos: { index: number; content: string }[];
+    groups?: { number: number | null; photo_indices: number[] }[];
+    warnings: string[];
+  }>(
     '/docx-photos/', formData, 'POST', signal,
   );
+}
+
+export async function readDocxArchive(archive: File, signal: AbortSignal): Promise<ArchiveCounts> {
+  const formData = new FormData();
+  formData.append('ocr', 'yandex');
+  formData.append('mode', 'archive');
+  formData.append('archive', archive);
+  const { counts } = await fetchAPIFormData<{ counts: ArchiveCounts }>('/photo-latex/', formData, 'POST', signal);
+  return counts;
+}
+
+async function paddleOcr(image: File, signal: AbortSignal): Promise<string> {
+  const upload = new FormData();
+  upload.append('image', image);
+  const { job } = await fetchAPIFormData<{ job: string }>('/paddle-ocr/', upload, 'POST', signal);
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    const result = await fetchAPI<{ state: 'pending' | 'running' | 'done'; ocr_text?: string }>(
+      `/paddle-ocr/?job=${encodeURIComponent(job)}`, { signal },
+    );
+    if (result.state === 'done') return result.ocr_text ?? '';
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  throw new Error('PaddleOCR не успел завершить обработку');
+}
+
+export async function docxGroupToLatex(
+  images: File[], archives: ArchiveCounts[], signal: AbortSignal, provider: 'yandex' | 'paddle' = 'yandex',
+): Promise<PhotoLatexResult> {
+  if (images.length === 1 && provider === 'yandex') return photoToLatex(images[0], 1, { useYandex: true, signal, archives });
+  const fragments: string[] = [];
+  for (const image of images) {
+    if (provider === 'paddle') {
+      const text = await paddleOcr(image, signal);
+      if (!text.trim()) throw new Error('PaddleOCR не нашёл текст в одном из фрагментов');
+      fragments.push(text);
+      continue;
+    }
+    const formData = new FormData();
+    formData.append('image', image);
+    formData.append('ocr', 'yandex');
+    formData.append('mode', 'ocr');
+    const { ocr_text } = await fetchAPIFormData<{ ocr_text: string }>('/photo-latex/', formData, 'POST', signal);
+    if (!ocr_text.trim()) throw new Error('В одном из фрагментов задания не удалось прочитать текст');
+    fragments.push(ocr_text);
+  }
+  const formData = new FormData();
+  formData.append('ocr', 'yandex');
+  formData.append('mode', 'format');
+  formData.append('grouped', images.length > 1 ? 'true' : 'false');
+  formData.append('ocr_text', fragments.join('\n\n'));
+  if (archives.length) formData.append('archives', JSON.stringify(archives));
+  return fetchAPIFormData<PhotoLatexResult>('/photo-latex/', formData, 'POST', signal);
 }
 
 // ============== ПРЕДМЕТЫ ==============

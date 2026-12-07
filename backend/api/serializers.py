@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .answer_check import task_checks, task_marks, wrong_tasks
+from .answer_check import MAX_TASK_ANSWER_LENGTH, task_checks, task_marks, wrong_tasks
 from .exam import exam_deadline, exam_over, hide_exam_tasks, is_exam, results_visible
 from .media import signed_url
 from .models import MAX_LATEX_LENGTH, MAX_TOTAL_LATEX_LENGTH, Account, AnswerComment, Assignment, Call, CallAnswer, CallAnswerFile, Subject, LessonFile, Homework, HomeworkFile, Payment, StudentHomework, StudentHomeworkFile, TikzFigure, TypingResult
@@ -121,9 +121,6 @@ class HomeworkFileWriteSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             'file': {'write_only': True}
         }
-
-
-MAX_TASK_ANSWER_LENGTH = 500
 
 
 def clean_numbered_tasks(value, allow_required=True):

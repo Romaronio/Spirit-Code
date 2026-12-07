@@ -6,6 +6,7 @@
 import re
 from decimal import Decimal, InvalidOperation
 
+MAX_TASK_ANSWER_LENGTH = 500
 CODE_BLOCK_RE = re.compile(r'^([\s\S]*?)\n?```\n([\s\S]*)\n```$')
 NUMBER_RE = re.compile(r'^[+-]?(\d+([.,]\d*)?|[.,]\d+)$')
 

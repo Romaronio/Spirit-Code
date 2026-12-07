@@ -2,13 +2,15 @@ import { useEffect, useRef, useState, type DragEvent } from 'react'
 import styles from './NumberedTasksEditor.module.css'
 import LatexEditor from '../LatexEditor/LatexEditor'
 import type { DocFile } from '../LatexDocument/LatexDocument'
-import type { NumberedTask } from '../../types'
+import type { ImportedAnswerSource, NumberedTask } from '../../types'
 import { parseLatex } from '../../utils/latex'
 import { taskNumberTitle } from '../../utils/taskNumbers'
 import { ACCEPT, EMPTY_TASK_FILES, pickFiles, type TaskFilesDraft } from '../../utils/uploads'
-import { getDocxPhotos, photoToLatex } from '../../services/api'
+import { docxGroupToLatex, getDocxPhotos, readDocxArchive, type ArchiveCounts } from '../../services/api'
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const DOCX_IMPORT_FILE = /\.(docx|zip|rar)$/i
+const DOCX_IMPORT_MIME = new Set([DOCX_MIME, 'application/zip', 'application/vnd.rar', 'application/x-rar-compressed'])
 
 // Сохранённый файл урока или ДЗ; с task_number — файл к этому номеру
 type AttachedFile = DocFile & { id?: number | string; task_number?: number | null }
@@ -98,11 +100,15 @@ function NumberedTasksWindow({
   const [newNumber, setNewNumber] = useState('')
   const [error, setError] = useState('')
   const [docxProgress, setDocxProgress] = useState('')
+  const [usePaddle, setUsePaddle] = useState(false)
   const [docxWarnings, setDocxWarnings] = useState<string[]>([])
   const [docxSummary, setDocxSummary] = useState('')
+  const [importedAnswers, setImportedAnswers] = useState<Record<number, { value: string; source: ImportedAnswerSource }>>({})
   const docxInput = useRef<HTMLInputElement>(null)
   const docxImport = useRef<AbortController | null>(null)
+  const docxArchives = useRef<ArchiveCounts[]>([])
   const task = value.find((t) => t.number === current)
+  const importedAnswer = task ? importedAnswers[task.number] : undefined
   const latestValue = useRef(value)
 
   useEffect(() => {
@@ -159,7 +165,9 @@ function NumberedTasksWindow({
     }
   }
 
-  function appendDocxTasks(bodies: string[], emptyNumber?: number) {
+  function appendDocxTasks(
+    bodies: string[], answers: (string | null)[], sources: (ImportedAnswerSource | null)[], emptyNumber?: number,
+  ) {
     const tasks = latestValue.current
     const empty = tasks.find((item) => item.number === emptyNumber && !item.answer?.trim()
       && isEmpty(item, countFiles(item.number, files, taskFiles)))
@@ -169,45 +177,80 @@ function NumberedTasksWindow({
     }
     const imported = bodies.map((body, index) => {
       const item = index === 0 && empty ? empty : newTask(++number, homework)
-      return { ...item, latex: `\\zadacha{${item.number}}\n\n${body}` }
+      const answer = answers[index]
+      return { ...item, latex: `\\zadacha{${item.number}}\n\n${body}`, ...(answer ? { answer } : {}) }
     })
     const next = sortTasks([...tasks.filter((item) => item !== empty), ...imported])
     latestValue.current = next
     onChange(next)
-    return imported[0].number
+    const proposals = imported.flatMap((item, index) => item.answer
+      ? [[item.number, { value: item.answer, source: sources[index] ?? 'gigachat' }] as const] : [])
+    if (proposals.length > 0) setImportedAnswers((previous) => ({ ...previous, ...Object.fromEntries(proposals) }))
+    return { first: imported[0].number, filled: proposals.length, solved: proposals.filter(([, answer]) => answer.source === 'solver').length }
   }
 
-  async function importDocx(documents: File[]) {
-    if (docxImport.current || documents.length === 0) return
+  async function importDocx(files: File[]) {
+    if (docxImport.current || files.length === 0) return
+    const documents = files.filter((file) => /\.docx$/i.test(file.name))
+    const archives = files.filter((file) => /\.(zip|rar)$/i.test(file.name))
     const controller = new AbortController()
     docxImport.current = controller
     const { signal } = controller
     const warnings: string[] = []
     let added = 0
+    let filled = 0
+    let solved = 0
     let location = ''
     setDocxWarnings([])
     setDocxSummary('')
 
     try {
+      for (const archive of archives) {
+        setDocxProgress(`${archive.name}: читаю список файлов…`)
+        try {
+          const counts = await readDocxArchive(archive, signal)
+          if (signal.aborted) return
+          docxArchives.current.push(counts)
+        } catch (failure) {
+          if (signal.aborted) return
+          warnings.push(`${archive.name}: ${failure instanceof Error ? failure.message : 'не удалось прочитать архив'}`)
+        }
+      }
       for (const document of documents) {
         location = document.name
         setDocxProgress(`${location}: извлекаю фотографии…`)
-        const { photos, warnings: extractionWarnings } = await getDocxPhotos(document, signal)
+        const { photos, groups, warnings: extractionWarnings } = await getDocxPhotos(document, signal)
+        const byIndex = new Map(photos.map((photo) => [photo.index, photo]))
+        const taskGroups = groups ?? photos.map((photo) => ({ number: null, photo_indices: [photo.index] }))
         warnings.push(...extractionWarnings.map((warning) => `${location}: ${warning}`))
-        for (const [position, photo] of photos.entries()) {
+        for (const [position, group] of taskGroups.entries()) {
           if (signal.aborted) return
-          location = `${document.name}, фото ${photo.index}`
-          setDocxProgress(`${document.name}: распознаю фото ${position + 1} из ${photos.length}…`)
-          const bytes = Uint8Array.from(atob(photo.content), (char) => char.charCodeAt(0))
-          const image = new File([bytes], `photo-${photo.index}.jpg`, { type: 'image/jpeg' })
-          const result = await photoToLatex(image, 1, { useYandex: true, signal })
-          if (signal.aborted) return
-          if (!result.tasks) throw new Error('Сервер не вернул отдельные задания для DOCX')
-          warnings.push(...result.warnings.map((warning) => `${location}: ${warning}`))
-          if (result.tasks.length > 0) {
-            const first = appendDocxTasks(result.tasks, added === 0 ? current : undefined)
-            if (added === 0) onSelect(first)
-            added += result.tasks.length
+          const label = group.number === null ? `фото ${group.photo_indices.join(', ')}` : `задание ${group.number}`
+          location = `${document.name}, ${label}`
+          setDocxProgress(`${location}: обработка ${position + 1} из ${taskGroups.length}…`)
+          try {
+            const images = group.photo_indices.map((index) => {
+              const photo = byIndex.get(index)
+              if (!photo) throw new Error('Фотография задания не найдена в документе')
+              const bytes = Uint8Array.from(atob(photo.content), (char) => char.charCodeAt(0))
+              return new File([bytes], `photo-${photo.index}.jpg`, { type: 'image/jpeg' })
+            })
+            const result = await docxGroupToLatex(images, docxArchives.current, signal, usePaddle ? 'paddle' : 'yandex')
+            if (signal.aborted) return
+            if (!result.tasks) throw new Error('Сервер не вернул отдельные задания для DOCX')
+            warnings.push(...result.warnings.map((warning) => `${location}: ${warning}`))
+            if (result.tasks.length > 0) {
+              const batch = appendDocxTasks(
+                result.tasks, result.answers ?? [], result.answer_sources ?? [], added === 0 ? current : undefined,
+              )
+              if (added === 0) onSelect(batch.first)
+              added += result.tasks.length
+              filled += batch.filled
+              solved += batch.solved
+            }
+          } catch (failure) {
+            if (signal.aborted) return
+            warnings.push(`${location}: ${failure instanceof Error ? failure.message : 'не удалось импортировать'}`)
           }
         }
       }
@@ -217,14 +260,16 @@ function NumberedTasksWindow({
       docxImport.current = null
       if (!signal.aborted) {
         setDocxWarnings(warnings)
-        setDocxSummary(`Добавлено заданий: ${added}`)
+        setDocxSummary(documents.length === 0
+          ? `Прочитано архивов: ${docxArchives.current.length}. Можно загрузить DOCX.`
+          : `Добавлено заданий: ${added}${added ? `. Заполнено ответов: ${filled}` : ''}${solved ? `, решателем: ${solved}` : ''}`)
         setDocxProgress('')
       }
     }
   }
 
   function handleDocxDrop(event: DragEvent<HTMLDivElement>) {
-    const documents = Array.from(event.dataTransfer.files).filter((file) => /\.docx$/i.test(file.name))
+    const documents = Array.from(event.dataTransfer.files).filter((file) => DOCX_IMPORT_FILE.test(file.name))
     if (documents.length === 0) return
     event.preventDefault()
     event.stopPropagation()
@@ -265,7 +310,7 @@ function NumberedTasksWindow({
         onDragOverCapture={(event) => {
           if (!event.dataTransfer.types.includes('Files')) return
           event.preventDefault()
-          if (Array.from(event.dataTransfer.items).some((item) => item.type === DOCX_MIME)) {
+          if (Array.from(event.dataTransfer.items).some((item) => DOCX_IMPORT_MIME.has(item.type))) {
             event.dataTransfer.dropEffect = docxImport.current ? 'none' : 'copy'
             event.stopPropagation()
           }
@@ -281,15 +326,20 @@ function NumberedTasksWindow({
         <div className={styles.docxImport}>
           <div className={styles.docxControls}>
             <button type="button" className={styles.docxButton} disabled={!!docxProgress} onClick={() => docxInput.current?.click()}>
-              Загрузить DOCX
+              Загрузить DOCX и архивы
             </button>
-            <input ref={docxInput} type="file" accept={`.docx,${DOCX_MIME}`} multiple className={styles.hiddenInput}
+            <label className={styles.hint}>
+              <input type="checkbox" checked={usePaddle} disabled={!!docxProgress}
+                onChange={(event) => setUsePaddle(event.target.checked)} />{' '}
+              Распознавать через PaddleOCR
+            </label>
+            <input ref={docxInput} type="file" accept={`.docx,.zip,.rar,${DOCX_MIME}`} multiple className={styles.hiddenInput}
               onChange={(event) => {
                 const documents = Array.from(event.target.files ?? [])
                 event.target.value = ''
                 void importDocx(documents)
               }} />
-            <span className={styles.hint} role="status">{docxProgress || docxSummary || 'Или перетащите DOCX в это окно'}</span>
+            <span className={styles.hint} role="status">{docxProgress || docxSummary || 'Или перетащите сюда DOCX и ZIP/RAR к заданиям'}</span>
           </div>
           {docxWarnings.length > 0 && (
             <ul className={styles.docxWarnings} aria-label="Замечания к импорту DOCX">
@@ -360,6 +410,11 @@ function NumberedTasksWindow({
                     value={task.answer ?? ''}
                     onChange={(e) => handleAnswer(task.number, e.target.value)}
                   />
+                  {task.answer && importedAnswer && task.answer === importedAnswer.value && (
+                    <span className={styles.hint}>{importedAnswer.source === 'solver'
+                      ? 'Ответ рассчитан решателем. Сверьте условие с исходником.'
+                      : 'Ответ предложен ИИ. Проверьте его перед сохранением.'}</span>
+                  )}
                 </label>
                 <fieldset className={styles.answerKind}>
                   <legend>Что присылает ученик</legend>

@@ -180,6 +180,7 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'login': os.environ.get('DJANGO_LOGIN_RATE', '10/min'),  # защита от перебора паролей
         'photo_latex': os.environ.get('DJANGO_PHOTO_LATEX_RATE', '60/hour'),  # бережём лимит GigaChat
+        'paddle_poll': '300/min',
         'parent': os.environ.get('DJANGO_PARENT_RATE', '60/min'),  # страница родителя без входа
     },
     # Сколько прокси стоит перед Django (Caddy = 1). Нужно, чтобы лимит входа
@@ -204,6 +205,7 @@ GIGACHAT_CA_BUNDLE = BASE_DIR / 'certs' / 'russian_trusted_ca.pem'
 TESSERACT_CMD = os.environ.get('TESSERACT_CMD', 'tesseract')
 # Секретный API-ключ сервисного аккаунта Yandex Cloud с ролью ai.vision.user
 YANDEX_OCR_API_KEY = os.environ.get('YANDEX_OCR_API_KEY', '').strip()
+PADDLE_OCR_TOKEN = os.environ.get('PADDLE_OCR_TOKEN', '').strip()
 
 # Созвоны (LiveKit). Ключ и секрет — те же, что в конфиге livekit-server.
 # LIVEKIT_URL — адрес для браузера (wss://…); пусто — тот же сайт по пути /livekit

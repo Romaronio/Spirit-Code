@@ -2,6 +2,7 @@
 import base64
 import io
 import posixpath
+import re
 from urllib.parse import unquote
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
@@ -27,6 +28,11 @@ DRAWING_TAGS = {
     '{http://purl.oclc.org/ooxml/drawingml/main}blip': 'embed',
     '{urn:schemas-microsoft-com:vml}imagedata': 'id',
 }
+WORD_NAMESPACES = ('http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+                   'http://purl.oclc.org/ooxml/wordprocessingml/main')
+PARAGRAPH_TAGS = {f'{{{namespace}}}p' for namespace in WORD_NAMESPACES}
+TEXT_TAGS = {f'{{{namespace}}}t' for namespace in WORD_NAMESPACES}
+TASK_NUMBER = re.compile(r'(?i)\s*(?:(?:задание|задача)\s+)?(?:№\s*)?([1-9][0-9]{0,2})\s*(?:[.):]|$)\s*')
 
 
 def read_part(archive, path, limit):
@@ -36,7 +42,7 @@ def read_part(archive, path, limit):
     return archive.read(part)
 
 
-def embedded_photos(root):
+def document_elements(root):
     # Word может хранить одну картинку и в Choice, и в Fallback. Берём одну ветку.
     alternate = f'{{{MARKUP_COMPATIBILITY}}}AlternateContent'
     stack = [root]
@@ -49,14 +55,31 @@ def embedded_photos(root):
             if branch is not None:
                 stack.append(branch)
             continue
+        yield element
+        stack.extend(reversed(element))
+
+
+def photo_groups(document, targets):
+    groups = []
+    current = None
+    for element in document_elements(document):
+        if element.tag in PARAGRAPH_TAGS:
+            title = ''.join(node.text or '' for node in document_elements(element) if node.tag in TEXT_TAGS)
+            number = TASK_NUMBER.fullmatch(title)
+            if number:
+                current = (int(number[1]), [])
+                groups.append(current)
         attribute = DRAWING_TAGS.get(element.tag)
         if attribute:
             for namespace in OFFICE_RELATIONSHIPS:
                 key = element.get(f'{{{namespace}}}{attribute}')
-                if key:
-                    yield key
+                if key in targets:
+                    if current:
+                        current[1].append(key)
+                    else:
+                        groups.append((None, [key]))
                     break
-        stack.extend(reversed(element))
+    return [(number, keys) for number, keys in groups if keys]
 
 
 def extract_docx_photos(uploaded):
@@ -71,7 +94,8 @@ def extract_docx_photos(uploaded):
                 rel.get('Id'): rel.get('Target', '') for rel in rels
                 if rel.get('Type', '').endswith('/image') and rel.get('TargetMode') != 'External'
             }
-            keys = [key for key in embedded_photos(document) if key in targets]
+            groups = photo_groups(document, targets)
+            keys = [key for _, group_keys in groups for key in group_keys]
             if len(keys) > MAX_PHOTOS:
                 raise PhotoLatexError(f'В одном DOCX можно импортировать до {MAX_PHOTOS} фотографий')
 
@@ -100,4 +124,14 @@ def extract_docx_photos(uploaded):
         if warnings:
             raise PhotoLatexError('В DOCX есть изображения, но ни одно не удалось открыть')
         raise PhotoLatexError('В основном тексте DOCX нет встроенных фотографий')
-    return {'photos': photos, 'warnings': warnings}
+    available = {photo['index'] for photo in photos}
+    imported_groups = []
+    index = 1
+    for number, group_keys in groups:
+        indices = list(range(index, index + len(group_keys)))
+        index += len(indices)
+        if all(photo_index in available for photo_index in indices):
+            imported_groups.append({'number': number, 'photo_indices': indices})
+        elif len(indices) > 1:
+            warnings.append(f'Задание {number} пропущено: часть фотографий не удалось открыть')
+    return {'photos': photos, 'groups': imported_groups, 'warnings': warnings}

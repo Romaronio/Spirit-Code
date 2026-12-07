@@ -223,12 +223,16 @@ export interface TypingModeSummary extends TypingStatsSummary {
   language: TypingLanguage
 }
 
+export type ImportedAnswerSource = 'solver' | 'gigachat'
+
 // Ответ распознавания фото задания (POST /api/photo-latex/)
 export interface PhotoLatexResult {
   latex: string
   ocr_text: string // распознанный текст для сверки
   warnings: string[]
   tasks?: string[] // отдельные тела задач при импорте DOCX
+  answers?: (string | null)[] // предполагаемые краткие ответы в порядке tasks
+  answer_sources?: (ImportedAnswerSource | null)[]
 }
 
 // Созвон-урок (LiveKit)

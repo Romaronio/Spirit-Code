@@ -1,9 +1,12 @@
 import json
 import re
 import secrets
+import subprocess
+from zipfile import BadZipFile
 
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
+from django.core import signing
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -16,14 +19,15 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.views import APIView
 from .answer_check import snapshot_answers
 from .docx_photos import MAX_DOCX_BYTES, extract_docx_photos
+from .docx_archives import MAX_ARCHIVE_BYTES, archive_counts
 from .exam import exam_over, finish_exam, is_exam
 from .models import MAX_LATEX_LENGTH, Account, AnswerComment, Assignment, AuthToken, Call, CallAnswer, CallAnswerFile, DataVersion, LessonFile, PushSubscription, Subject, Homework, HomeworkFile, Payment, StudentHomework, StudentHomeworkFile, TypingResult
-from . import livekit, push
+from . import livekit, paddle_ocr, push
 from .parent import new_parent_token
 from .topics import clean_topic
 from .streak import mark_active, streak_info
 from .permissions import IsReviewer, IsStudent, IsTeacher
-from .photo_latex import PhotoLatexError, photo_to_latex
+from .photo_latex import PhotoLatexError, docx_photo_ocr, format_docx_ocr, photo_to_latex, prepare_image
 from .uploads import check_student_quota, check_uploads
 from .serializers import (
     AccountSerializer,
@@ -903,6 +907,34 @@ class PhotoLatexView(APIView):
     throttle_scope = 'photo_latex'
 
     def post(self, request):
+        use_yandex = request.data.get('ocr') == 'yandex'
+        mode = request.data.get('mode')
+        if use_yandex and mode == 'archive':
+            archive = request.FILES.get('archive')
+            if not archive or not archive.name.lower().endswith(('.zip', '.rar')):
+                return Response({'error': 'Прикрепите архив ZIP или RAR'}, status=status.HTTP_400_BAD_REQUEST)
+            if archive.size > MAX_ARCHIVE_BYTES:
+                return Response({'error': 'Размер архива превышает 45 МБ'}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                return Response({'counts': archive_counts(archive)})
+            except (BadZipFile, OSError, ValueError, subprocess.SubprocessError):
+                return Response({'error': 'Не удалось прочитать список файлов в архиве'}, status=status.HTTP_400_BAD_REQUEST)
+        archives = ()
+        if use_yandex and 'archives' in request.data:
+            try:
+                archives = json.loads(request.data['archives'])
+                if not isinstance(archives, list) or not all(isinstance(item, dict) for item in archives):
+                    raise ValueError
+            except (TypeError, ValueError):
+                return Response({'error': 'Не удалось прочитать сведения об архивах'}, status=status.HTTP_400_BAD_REQUEST)
+        if use_yandex and mode == 'format':
+            text = request.data.get('ocr_text', '')
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_LATEX_LENGTH:
+                return Response({'error': 'Нужен распознанный текст задания'}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                return Response(format_docx_ocr(text, grouped=request.data.get('grouped') != 'false', archives=archives))
+            except PhotoLatexError as e:
+                return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         image = request.FILES.get('image')
         if not image:
             return Response({'error': 'Прикрепите фото задания'}, status=status.HTTP_400_BAD_REQUEST)
@@ -913,9 +945,45 @@ class PhotoLatexView(APIView):
         number = request.data.get('number', '1')
         number = int(number) if str(number).isdigit() and 0 < int(number) < 1000 else 1
         try:
-            return Response(photo_to_latex(image, number, use_yandex=request.data.get('ocr') == 'yandex'))
+            if use_yandex and mode == 'ocr':
+                return Response({'ocr_text': docx_photo_ocr(image)})
+            return Response(photo_to_latex(image, number, use_yandex=use_yandex, archives=archives))
         except PhotoLatexError as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class PaddleOcrView(APIView):
+    permission_classes = [IsTeacher]
+    parser_classes = [MultiPartParser]
+    throttle_scope = 'photo_latex'
+
+    def get_throttles(self):
+        if self.request.method == 'GET':
+            self.throttle_scope = 'paddle_poll'
+        return super().get_throttles()
+
+    def post(self, request):
+        image = request.FILES.get('image')
+        if not image or not image.name.lower().endswith(PHOTO_EXTENSIONS):
+            return Response({'error': 'Прикрепите изображение'}, status=status.HTTP_400_BAD_REQUEST)
+        check_uploads([image])
+        try:
+            job = paddle_ocr.submit_image(prepare_image(image, 'JPEG'))
+        except (PhotoLatexError, paddle_ocr.PaddleOcrError) as error:
+            return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'job': signing.dumps([request.user.pk, job], salt='paddle-ocr')})
+
+    def get(self, request):
+        try:
+            owner, job = signing.loads(request.query_params.get('job', ''), salt='paddle-ocr', max_age=600)
+        except signing.BadSignature:
+            return Response({'error': 'Запрос распознавания истёк или недействителен'}, status=status.HTTP_400_BAD_REQUEST)
+        if owner != request.user.pk:
+            raise PermissionDenied()
+        try:
+            return Response(paddle_ocr.poll_job(job))
+        except paddle_ocr.PaddleOcrError as error:
+            return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class DocxPhotosView(APIView):
@@ -927,8 +995,8 @@ class DocxPhotosView(APIView):
         document = request.FILES.get('document')
         if not document or not document.name.lower().endswith('.docx'):
             return Response({'error': 'Прикрепите файл DOCX'}, status=status.HTTP_400_BAD_REQUEST)
-        if not settings.YANDEX_OCR_API_KEY or not settings.GIGACHAT_AUTH_KEY:
-            return Response({'error': 'Для импорта DOCX настройте ключи YANDEX_OCR_API_KEY и GIGACHAT_AUTH_KEY на сервере'},
+        if not settings.YANDEX_OCR_API_KEY and not settings.PADDLE_OCR_TOKEN:
+            return Response({'error': 'Для импорта DOCX настройте Yandex OCR или PaddleOCR на сервере'},
                             status=status.HTTP_400_BAD_REQUEST)
         if document.size > MAX_DOCX_BYTES:
             return Response({'error': 'Размер DOCX превышает 45 МБ'}, status=status.HTTP_400_BAD_REQUEST)
