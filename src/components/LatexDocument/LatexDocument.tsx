@@ -1,6 +1,6 @@
 import { useContext, useMemo } from 'react'
 import styles from './LatexDocument.module.css'
-import { imageKey, parseLatex, type Block, type Inline, type ListKind } from '../../utils/latex'
+import { externalImageUrl, imageFilename, imageKey, parseLatex, type Block, type Inline, type ListKind } from '../../utils/latex'
 import { renderMath, useKatex, type Katex } from '../../utils/katex'
 import type { TikzFigure } from '../../types'
 import { FiguresContext } from './FiguresContext'
@@ -8,6 +8,8 @@ import { FiguresContext } from './FiguresContext'
 export interface DocFile {
   name: string
   url?: string
+  localFile?: File
+  task_number?: number | null
 }
 
 interface Props {
@@ -24,10 +26,17 @@ function LatexDocument({ source, files = [], taskNumber }: Props) {
   const figureList = useContext(FiguresContext)
   const figures = useMemo(() => new Map(figureList.map((f) => [f.source, f])), [figureList])
   const images = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const f of files) if (f.url) map.set(imageKey(f.name), f.url)
-    return map
-  }, [files])
+    const exact = new Map<string, DocFile>()
+    const legacy = new Map<string, DocFile>()
+    const add = (file: DocFile) => {
+      if (!file.url && !file.localFile) return
+      exact.set(imageFilename(file.name), file)
+      legacy.set(imageKey(file.name), file)
+    }
+    files.forEach(add)
+    if (taskNumber !== undefined) files.filter(file => file.task_number === taskNumber).forEach(add)
+    return { exact, legacy }
+  }, [files, taskNumber])
 
   // Одна плашка — «Задание 3», несколько — «Задание 3.1», «Задание 3.2»…
   const taskTitles = taskNumber === undefined
@@ -39,7 +48,7 @@ function LatexDocument({ source, files = [], taskNumber }: Props) {
 
 interface Ctx {
   katex: Katex | null
-  images: Map<string, string>
+  images: { exact: Map<string, DocFile>; legacy: Map<string, DocFile> }
   figures: Map<string, TikzFigure>
   taskTitles?: string[]
   taskIndex: { value: number } // плашки нумеруются по порядку вывода — он совпадает с порядком в документе
@@ -85,8 +94,8 @@ function renderBlock(b: Block, key: number, ctx: Ctx): React.ReactNode {
     case 'code':
       return <pre key={key} className={styles.code}><code>{b.v}</code></pre>
     case 'img': {
-      const url = ctx.images.get(imageKey(b.name))
-      if (!url) {
+      const file = attachedImage(b.name, ctx)
+      if (!file) {
         return (
           <p key={key} className={styles.missing}>
             Рисунок «{b.name}» — прикрепите к заданию файл с таким именем
@@ -94,10 +103,10 @@ function renderBlock(b: Block, key: number, ctx: Ctx): React.ReactNode {
         )
       }
       return (
-        <img
+        <TaskImage
           key={key}
           className={styles.img}
-          src={url}
+          file={file}
           alt={b.name}
           style={b.width ? { width: b.width } : undefined}
         />
@@ -107,10 +116,21 @@ function renderBlock(b: Block, key: number, ctx: Ctx): React.ReactNode {
       return (
         <div key={key} className={styles.tableWrap}>
           <table className={styles.table}>
+            {b.header && (
+              <thead>
+                <tr>
+                  {b.header.map((cell, c) => (
+                    <th key={c} scope="col" style={{ textAlign: cell.align }}>{renderInlines(cell.content, ctx)}</th>
+                  ))}
+                </tr>
+              </thead>
+            )}
             <tbody>
               {b.rows.map((row, r) => (
                 <tr key={r}>
-                  {row.map((cell, c) => <td key={c}>{renderInlines(cell, ctx)}</td>)}
+                  {row.map((cell, c) => (
+                    <td key={c} colSpan={cell.span} style={{ textAlign: cell.align }}>{renderInlines(cell.content, ctx)}</td>
+                  ))}
                 </tr>
               ))}
             </tbody>
@@ -141,6 +161,22 @@ function figureNote(source: string | undefined, figure: TikzFigure | undefined) 
 
 function renderInlines(items: Inline[], ctx: Ctx): React.ReactNode[] {
   return items.map((it, i) => renderInline(it, i, ctx))
+}
+
+function attachedImage(name: string, ctx: Ctx) {
+  return ctx.images.exact.get(imageFilename(name)) ?? ctx.images.legacy.get(imageKey(name))
+}
+
+function TaskImage({ file, ...props }: { file: DocFile } & React.ComponentPropsWithoutRef<'img'>) {
+  const localFile = file.localFile
+  return (
+    <img {...props} src={file.url} ref={localFile ? (image) => {
+      if (!image) return
+      const url = URL.createObjectURL(localFile)
+      image.src = url
+      return () => URL.revokeObjectURL(url)
+    } : undefined} />
+  )
 }
 
 // Названия цветов; vekorange — фирменный оранжевый
@@ -182,6 +218,15 @@ function renderInline(it: Inline, key: number, ctx: Ctx): React.ReactNode {
       return <code key={key} className={styles.tt}>{it.v}</code>
     case 'math':
       return <Formula key={key} tex={it.v} katex={ctx.katex} />
+    case 'mathError':
+      return <code key={key} className={styles.mathError} title="Проверьте закрывающий разделитель формулы">{it.v}</code>
+    case 'inlineImage': {
+      const url = externalImageUrl(it.name)
+      const file = url ? { name: it.name, url } : attachedImage(it.name, ctx)
+      return file
+        ? <TaskImage key={key} className={styles.inlineImage} file={file} alt={it.alt} referrerPolicy="no-referrer" />
+        : <span key={key} className={styles.missing}>{it.alt || it.name} · рисунок недоступен</span>
+    }
     case 'link': {
       const href = safeHref(it.href)
       const content = renderInlines(it.c, ctx)
@@ -209,7 +254,10 @@ function hasMath(blocks: Block[]): boolean {
     if (b.t === 'math') return true
     if (b.t === 'p' || b.t === 'h') return inl(b.c)
     if (b.t === 'list') return b.items.some(hasMath)
-    if (b.t === 'table') return b.rows.some((row) => row.some(inl))
+    if (b.t === 'table') {
+      const hasMathCells = (row: NonNullable<typeof b.header>) => row.some(cell => inl(cell.content))
+      return (b.header && hasMathCells(b.header)) || b.rows.some(hasMathCells)
+    }
     if (b.t === 'align' || b.t === 'quote' || b.t === 'frame') return hasMath(b.c)
     return false
   })

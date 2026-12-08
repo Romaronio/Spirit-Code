@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type DragEvent, type SetStateAction } from 'react'
 import styles from './NumberedTasksEditor.module.css'
 import LatexEditor from '../LatexEditor/LatexEditor'
 import type { DocFile } from '../LatexDocument/LatexDocument'
-import type { ImportedAnswerSource, NumberedTask } from '../../types'
+import type { ImportedAnswerSource, NumberedTask, PhotoLatexResult } from '../../types'
 import { parseLatex } from '../../utils/latex'
 import { taskNumberTitle } from '../../utils/taskNumbers'
-import { ACCEPT, EMPTY_TASK_FILES, pickFiles, type TaskFilesDraft } from '../../utils/uploads'
+import { ACCEPT, EMPTY_TASK_FILES, pickFiles, recognizedFigureFile, type FileEntry, type TaskFilesDraft } from '../../utils/uploads'
 import { docxGroupToLatex, getDocxPhotos, readDocxArchive, type ArchiveCounts } from '../../services/api'
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -19,10 +19,10 @@ interface Props {
   value: NumberedTask[]
   onChange: (tasks: NumberedTask[]) => void
   files?: AttachedFile[]
-  pendingNames?: string[]
+  pendingFiles?: DocFile[]
   inputClassName?: string
   taskFiles?: TaskFilesDraft // без него в окне нет раздела с файлами к номеру
-  onTaskFilesChange?: (draft: TaskFilesDraft) => void
+  onTaskFilesChange?: Dispatch<SetStateAction<TaskFilesDraft>>
   // Номера ДЗ: только у них развёрнутый ответ бывает обязательным — классную работу можно не решать
   homework?: boolean
 }
@@ -30,7 +30,7 @@ interface Props {
 // В форме урока — только кнопка «Добавить номер» и плашки уже добавленных номеров.
 // Сами задания редактируются в отдельном окне: слева вкладки номеров, справа LaTeX.
 // Правки сразу уходят в форму, поэтому закрытие окна ничего не теряет
-function NumberedTasksEditor({ value, onChange, files, pendingNames, taskFiles, onTaskFilesChange, homework = false }: Props) {
+function NumberedTasksEditor({ value, onChange, files, pendingFiles, taskFiles, onTaskFilesChange, homework = false }: Props) {
   // null — окно закрыто, иначе номер открытой вкладки (0 — пока нет номеров)
   const [openNumber, setOpenNumber] = useState<number | null>(null)
 
@@ -71,7 +71,7 @@ function NumberedTasksEditor({ value, onChange, files, pendingNames, taskFiles, 
           onSelect={setOpenNumber}
           onClose={() => setOpenNumber(null)}
           files={files}
-          pendingNames={pendingNames}
+          pendingFiles={pendingFiles}
           taskFiles={taskFiles}
           onTaskFilesChange={onTaskFilesChange}
           homework={homework}
@@ -88,19 +88,18 @@ interface WindowProps {
   onSelect: (number: number) => void
   onClose: () => void
   files?: AttachedFile[]
-  pendingNames?: string[]
+  pendingFiles?: DocFile[]
   taskFiles?: TaskFilesDraft
-  onTaskFilesChange?: (draft: TaskFilesDraft) => void
+  onTaskFilesChange?: Dispatch<SetStateAction<TaskFilesDraft>>
   homework: boolean
 }
 
 function NumberedTasksWindow({
-  value, onChange, current, onSelect, onClose, files, pendingNames, taskFiles, onTaskFilesChange, homework,
+  value, onChange, current, onSelect, onClose, files, pendingFiles, taskFiles, onTaskFilesChange, homework,
 }: WindowProps) {
   const [newNumber, setNewNumber] = useState('')
   const [error, setError] = useState('')
   const [docxProgress, setDocxProgress] = useState('')
-  const [usePaddle, setUsePaddle] = useState(false)
   const [docxWarnings, setDocxWarnings] = useState<string[]>([])
   const [docxSummary, setDocxSummary] = useState('')
   const [importedAnswers, setImportedAnswers] = useState<Record<number, { value: string; source: ImportedAnswerSource }>>({})
@@ -110,10 +109,25 @@ function NumberedTasksWindow({
   const task = value.find((t) => t.number === current)
   const importedAnswer = task ? importedAnswers[task.number] : undefined
   const latestValue = useRef(value)
+  const latestTaskFiles = useRef(taskFiles)
 
   useEffect(() => {
     latestValue.current = value
   }, [value])
+
+  useEffect(() => {
+    latestTaskFiles.current = taskFiles
+  }, [taskFiles])
+
+  function attachFiles(filesByNumber: Record<number, FileEntry[]>) {
+    onTaskFilesChange?.((draft) => {
+      const added = { ...draft.added }
+      for (const [number, entries] of Object.entries(filesByNumber)) {
+        added[Number(number)] = [...(added[Number(number)] ?? []), ...entries]
+      }
+      return { ...draft, added }
+    })
+  }
 
   useEffect(() => () => docxImport.current?.abort(), [])
 
@@ -166,25 +180,35 @@ function NumberedTasksWindow({
   }
 
   function appendDocxTasks(
-    bodies: string[], answers: (string | null)[], sources: (ImportedAnswerSource | null)[], emptyNumber?: number,
+    bodies: string[], result: PhotoLatexResult, emptyNumber?: number,
   ) {
     const tasks = latestValue.current
     const empty = tasks.find((item) => item.number === emptyNumber && !item.answer?.trim()
-      && isEmpty(item, countFiles(item.number, files, taskFiles)))
+      && isEmpty(item, countFiles(item.number, files, latestTaskFiles.current)))
     let number = Math.max(0, ...tasks.map((item) => item.number))
     if (number + bodies.length - (empty ? 1 : 0) > 999) {
       throw new Error('В окне закончились свободные номера после последнего задания')
     }
     const imported = bodies.map((body, index) => {
       const item = index === 0 && empty ? empty : newTask(++number, homework)
-      const answer = answers[index]
+      const answer = result.answers?.[index]
       return { ...item, latex: `\\zadacha{${item.number}}\n\n${body}`, ...(answer ? { answer } : {}) }
     })
+    const figures = result.figures ?? []
+    if (figures.length && !onTaskFilesChange) throw new Error('В этом редакторе нельзя прикрепить рисунки')
+    const filesByNumber: Record<number, FileEntry[]> = {}
+    for (const figure of figures) {
+      const item = imported[figure.task_index]
+      if (!item) throw new Error('Сервер не указал задание для рисунка')
+      const entries = filesByNumber[item.number] ??= []
+      entries.push(recognizedFigureFile(figure))
+    }
+    if (figures.length) attachFiles(filesByNumber)
     const next = sortTasks([...tasks.filter((item) => item !== empty), ...imported])
     latestValue.current = next
     onChange(next)
     const proposals = imported.flatMap((item, index) => item.answer
-      ? [[item.number, { value: item.answer, source: sources[index] ?? 'gigachat' }] as const] : [])
+      ? [[item.number, { value: item.answer, source: result.answer_sources?.[index] ?? 'solver' }] as const] : [])
     if (proposals.length > 0) setImportedAnswers((previous) => ({ ...previous, ...Object.fromEntries(proposals) }))
     return { first: imported[0].number, filled: proposals.length, solved: proposals.filter(([, answer]) => answer.source === 'solver').length }
   }
@@ -233,16 +257,20 @@ function NumberedTasksWindow({
               const photo = byIndex.get(index)
               if (!photo) throw new Error('Фотография задания не найдена в документе')
               const bytes = Uint8Array.from(atob(photo.content), (char) => char.charCodeAt(0))
-              return new File([bytes], `photo-${photo.index}.jpg`, { type: 'image/jpeg' })
+              const mime = photo.mime === 'image/png' ? 'image/png' : 'image/jpeg'
+              return new File([bytes], `photo-${photo.index}.${mime === 'image/png' ? 'png' : 'jpg'}`, { type: mime })
             })
-            const result = await docxGroupToLatex(images, docxArchives.current, signal, usePaddle ? 'paddle' : 'yandex')
+            const result = await docxGroupToLatex(images, docxArchives.current, signal, group.number ?? 1)
             if (signal.aborted) return
             if (!result.tasks) throw new Error('Сервер не вернул отдельные задания для DOCX')
             warnings.push(...result.warnings.map((warning) => `${location}: ${warning}`))
             if (result.tasks.length > 0) {
-              const batch = appendDocxTasks(
-                result.tasks, result.answers ?? [], result.answer_sources ?? [], added === 0 ? current : undefined,
+              const bodies = result.tasks.map((body, index) =>
+                index === 0 && group.number !== null && !/^(?:#{1,6}\s+)?(?:задача|задание)\s+(?:№\s*)?\d+/i.test(body)
+                  ? `## Задание ${group.number}\n\n${body}`
+                  : body,
               )
+              const batch = appendDocxTasks(bodies, result, added === 0 ? current : undefined)
               if (added === 0) onSelect(batch.first)
               added += result.tasks.length
               filled += batch.filled
@@ -328,11 +356,6 @@ function NumberedTasksWindow({
             <button type="button" className={styles.docxButton} disabled={!!docxProgress} onClick={() => docxInput.current?.click()}>
               Загрузить DOCX и архивы
             </button>
-            <label className={styles.hint}>
-              <input type="checkbox" checked={usePaddle} disabled={!!docxProgress}
-                onChange={(event) => setUsePaddle(event.target.checked)} />{' '}
-              Распознавать через PaddleOCR
-            </label>
             <input ref={docxInput} type="file" accept={`.docx,.zip,.rar,${DOCX_MIME}`} multiple className={styles.hiddenInput}
               onChange={(event) => {
                 const documents = Array.from(event.target.files ?? [])
@@ -394,12 +417,17 @@ function NumberedTasksWindow({
                 </div>
                 <LatexEditor
                   key={task.number}
-                  label="LaTeX задания — у ученика будет отдельная кнопка"
+                  label="Условие задания (Markdown и LaTeX)"
                   value={task.latex}
                   onChange={(latex) => handleLatex(task.number, latex)}
+                  onRecognizedFiles={onTaskFilesChange && ((entries) => attachFiles({ [task.number]: entries }))}
                   taskNumber={task.number}
-                  files={files}
-                  pendingNames={pendingNames}
+                  files={files?.filter(f => f.id === undefined || !taskFiles?.removed.includes(f.id))}
+                  pendingFiles={[
+                    ...(pendingFiles ?? []),
+                    ...Object.entries(taskFiles?.added ?? {}).flatMap(([number, entries]) =>
+                      entries.map(({ name, file }) => ({ name, localFile: file, task_number: Number(number) }))),
+                  ]}
                 />
                 <label className={styles.field}>
                   Ответ — видит только учитель
@@ -411,9 +439,7 @@ function NumberedTasksWindow({
                     onChange={(e) => handleAnswer(task.number, e.target.value)}
                   />
                   {task.answer && importedAnswer && task.answer === importedAnswer.value && (
-                    <span className={styles.hint}>{importedAnswer.source === 'solver'
-                      ? 'Ответ рассчитан решателем. Сверьте условие с исходником.'
-                      : 'Ответ предложен ИИ. Проверьте его перед сохранением.'}</span>
+                    <span className={styles.hint}>Ответ рассчитан решателем. Сверьте условие с исходником.</span>
                   )}
                 </label>
                 <fieldset className={styles.answerKind}>

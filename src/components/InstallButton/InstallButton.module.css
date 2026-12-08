@@ -1,0 +1,47 @@
+.install {
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.install:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.installDialog {
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.installDialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.installDialog ol {
+  margin: 16px 0 20px;
+  padding-inline-start: 20px;
+  line-height: 1.5;
+}
+
+.installDialog li + li {
+  margin-top: 8px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

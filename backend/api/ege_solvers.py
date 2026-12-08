@@ -10,7 +10,7 @@ from .oge_solvers import OGE_TEMPLATES, python_runs
 INTEGER = r'[+-]?[0-9]{1,30}'
 NATURAL = r'[0-9]{1,30}'
 COMMAND = r'(?:найдите|вычислите|определите)'
-HEADING = re.compile(r'(?im)^[ \t]*(?:задание|задача)[ \t]+(?:№[ \t]*)?[0-9]+(?![0-9])[ \t]*[.:)]?[ \t]*')
+HEADING = re.compile(r'(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?:задание|задача)[ \t]+(?:№[ \t]*)?[0-9]+(?![0-9])[ \t]*[.:)]?[ \t]*')
 INLINE_NUMBER = re.compile(r'(?<!\w)[+−-]?[0-9]+(?!\w)')
 MATH_NUMBER = re.compile(r'(?<!\\)\$\s*([+−-]?[0-9]+)\s*\$')
 LINE_HYPHEN = re.compile(r'(?<=[а-яА-ЯёЁ])-[ \t]*\n[ \t]*(?=[а-яё])')
@@ -90,12 +90,14 @@ class SolvedTask:
 
 
 def solve_task(text):
+    text = HEADING.sub('', text, count=1) if HEADING.match(text) else text
+    text = text.strip()
     if (program := SOLVERS_BY_HASH[PYTHON_RUNS_KEY](text)) is not None:
         signature, answer, start = program
         code = text[:start].strip()
         code = re.sub(r'^\s*= int\(input\(\)\)', 't = int(input())', code, flags=re.MULTILINE)
         code = re.sub(r'^\s*(print\()', r'    \1', code, flags=re.MULTILINE)
-        latex = f'\\begin{{verbatim}}\n{code}\n\\end{{verbatim}}\n\n{format_task(text[start:])}'
+        latex = f'~~~python\n{code}\n~~~\n\n{format_task(text[start:])}'
         return SolvedTask(PYTHON_RUNS_KEY, (signature, text), answer, latex)
     normalized = MATH_NUMBER.sub(r'\1', ' '.join(clean_ocr_text(text).split())).casefold()
     normalized = normalized.replace('ё', 'е').replace('−', '-').replace('–', '-').removesuffix('.')
@@ -115,16 +117,11 @@ def solve_task(text):
             if signature == 'ipv4-fragments(parts)':
                 intro, question = re.split(r'восстановите', clean_ocr_text(text), maxsplit=1, flags=re.IGNORECASE)
                 intro = intro.split(':', 1)[0].strip()
-                rows = [' & '.join('АБВГ'), ' & '.join(parameters)]
-                table = '\\begin{tabular}{cccc}\n' + '\n'.join(row + r' \\' for row in rows) + '\n\\end{tabular}'
+                table = '\n'.join('| ' + ' | '.join(row) + ' |' for row in ('АБВГ', ['---'] * 4, parameters))
                 latex = f'{intro}:\n\n{table}\n\nВосстановите{question}'
                 return SolvedTask(key, parameters, str(answer), latex)
             return SolvedTask(key, parameters, str(answer))
     return None
-
-
-def split_numbered_tasks(text):
-    return [part.strip() for part in HEADING.split(text.strip()) if part.strip()]
 
 
 def clean_ocr_text(text):

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import type { User } from '../../types'
 import { saveSession } from '../../utils/session'
 import * as api from '../../services/api'
+import InstallButton from '../InstallButton/InstallButton'
 
 interface Props {
   onLogin: (user: User) => void
@@ -69,6 +70,7 @@ function LoginForm({ onLogin }: Props) {
       <button type="submit" className={styles.submit} disabled={loading}>
         {loading ? 'Вход...' : 'Войти'}
       </button>
+      <InstallButton />
     </form>
   )
 }

@@ -1,3 +1,5 @@
+import type { PhotoLatexResult } from '../types'
+
 // Лимиты на файлы — копия backend/api/uploads.py. Проверяет всё равно сервер,
 // здесь это нужно только чтобы сразу показать ошибку при выборе файла.
 export const MAX_FILE_SIZE_MB = 10
@@ -51,7 +53,7 @@ const ALLOWED_EXTENSIONS = [
   'pdf', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md',
   'ppt', 'pptx', 'odp', 'xls', 'xlsx', 'ods', 'csv',
   // изображения
-  'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp',
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'heic', 'heif', 'bmp',
   // архивы
   'zip', 'rar', '7z',
   // код
@@ -66,6 +68,12 @@ export interface FileEntry {
   id: string
   name: string
   file: File
+}
+
+export function recognizedFigureFile(figure: NonNullable<PhotoLatexResult['figures']>[number]): FileEntry {
+  const bytes = Uint8Array.from(atob(figure.content), (char) => char.charCodeAt(0))
+  const file = new File([bytes], figure.name, { type: 'image/jpeg' })
+  return { id: figure.name, name: figure.name, file }
 }
 
 // Несохранённые правки файлов к номерам заданий: новые файлы по номерам и id убранных

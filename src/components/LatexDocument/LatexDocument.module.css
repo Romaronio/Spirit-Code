@@ -124,9 +124,17 @@
   border-collapse: collapse;
 }
 
-.table td {
+.table td,
+.table th {
   padding: 4px 10px;
   border: 1px solid var(--line);
+}
+
+.inlineImage {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+  background: #fff;
 }
 
 .center {
@@ -174,4 +182,9 @@
   font-family: var(--font-mono);
   font-size: 0.9em;
   color: var(--muted);
+}
+
+.mathError {
+  color: var(--amber);
+  text-decoration: underline wavy;
 }

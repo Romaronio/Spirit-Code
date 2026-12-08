@@ -1,7 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .parent import ParentView
-from .views import PaddleOcrView
 from .views import AccountViewSet, AssignmentViewSet, DocxPhotosView, LessonFileViewSet, HomeworkViewSet, HomeworkFileViewSet, StudentHomeworkViewSet, SubjectViewSet, PaymentViewSet, AnswerCommentViewSet, TypingResultViewSet, CallViewSet, PhotoLatexView, PushView, UpdatesView
 
 router = DefaultRouter()
@@ -19,7 +18,6 @@ router.register(r'calls', CallViewSet, basename='call')
 
 urlpatterns = [
     path('photo-latex/', PhotoLatexView.as_view()),
-    path('paddle-ocr/', PaddleOcrView.as_view()),
     path('docx-photos/', DocxPhotosView.as_view()),
     path('updates/', UpdatesView.as_view()),
     path('push/', PushView.as_view()),

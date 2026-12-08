@@ -123,6 +123,7 @@ function AssignmentDetails({ assignment, backLink, user, studentId, students, on
   const [numberedTasks, setNumberedTasks] = useState<NumberedTask[]>(assignment.numbered_tasks ?? [])
   const [tasksLatex, setTasksLatex] = useState(assignment.tasks_latex ?? '')
   const [taskFiles, setTaskFiles] = useState<TaskFilesDraft>(EMPTY_TASK_FILES)
+  const [lessonFigures, setLessonFigures] = useState<FileEntry[]>([])
 
   const [isEditingHomework, setIsEditingHomework] = useState(false)
   const [homeworkTasks, setHomeworkTasks] = useState<NumberedTask[]>(assignment.homework?.numbered_tasks ?? [])
@@ -328,9 +329,11 @@ function AssignmentDetails({ assignment, backLink, user, studentId, students, on
       await onUpdate(assignment.id!, {
         numbered_tasks: numberedTasks,
         tasks_latex: tasksLatex,
+        files: lessonFigures.map(({ file }) => file),
         ...taskFileChanges(taskFiles, numberedTasks.map((t) => t.number)),
       })
       setTaskFiles(EMPTY_TASK_FILES)
+      setLessonFigures([])
       setIsEditing(false)
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Не удалось сохранить изменения')
@@ -343,6 +346,7 @@ function AssignmentDetails({ assignment, backLink, user, studentId, students, on
     setNumberedTasks(assignment.numbered_tasks ?? [])
     setTasksLatex(assignment.tasks_latex ?? '')
     setTaskFiles(EMPTY_TASK_FILES)
+    setLessonFigures([])
     setEditError('')
     setIsEditing(false)
   }
@@ -474,7 +478,10 @@ function AssignmentDetails({ assignment, backLink, user, studentId, students, on
                   label={numberedTasks.length ? 'Задания без номера (LaTeX)' : 'Задания классной работы (LaTeX)'}
                   value={tasksLatex}
                   onChange={setTasksLatex}
-                  files={assignment.files}
+                  files={lessonFiles.filter(f => f.id === undefined || !taskFiles.removed.includes(f.id))}
+                  onRecognizedFiles={(entries) => setLessonFigures((previous) => [...previous, ...entries])}
+                  pendingFiles={[...lessonFigures, ...Object.values(taskFiles.added).flat()]
+                    .map(({ name, file }) => ({ name, localFile: file }))}
                 />
               )}
 
@@ -650,7 +657,7 @@ function AssignmentDetails({ assignment, backLink, user, studentId, students, on
                   onChange={setHomeworkTasks}
                   homework
                   files={assignment.homework?.files}
-                  pendingNames={homeworkFiles.map((f) => f.name)}
+                  pendingFiles={homeworkFiles.map(({ name, file }) => ({ name, localFile: file }))}
                   taskFiles={homeworkTaskFiles}
                   onTaskFilesChange={setHomeworkTaskFiles}
                 />
@@ -660,8 +667,10 @@ function AssignmentDetails({ assignment, backLink, user, studentId, students, on
                     label={homeworkTasks.length ? 'Задания без номера (LaTeX)' : 'Задания в LaTeX'}
                     value={homeworkLatex}
                     onChange={setHomeworkLatex}
-                    files={assignment.homework?.files}
-                    pendingNames={homeworkFiles.map((f) => f.name)}
+                    files={homeworkFilesSaved.filter(f => f.id === undefined || !homeworkTaskFiles.removed.includes(f.id))}
+                    onRecognizedFiles={(entries) => setHomeworkFiles((previous) => [...previous, ...entries])}
+                    pendingFiles={[...homeworkFiles, ...Object.values(homeworkTaskFiles.added).flat()]
+                      .map(({ name, file }) => ({ name, localFile: file }))}
                   />
                 )}
 

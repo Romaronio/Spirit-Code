@@ -12,6 +12,17 @@ from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Compose injects .env. Local manage.py runs read only the converter settings.
+_a6_env = BASE_DIR.parent / '.env'
+_a6_local = {}
+if _a6_env.is_file():
+    for _line in _a6_env.read_text(encoding='utf-8-sig').splitlines():
+        _name, _, _value = _line.partition('=')
+        if _name in {'A6API_KEY', 'A6API_BASE_URL'}:
+            _a6_local[_name] = _value.strip()
+A6API_KEY = os.environ.get('A6API_KEY', _a6_local.get('A6API_KEY', ''))
+A6API_BASE_URL = os.environ.get('A6API_BASE_URL', _a6_local.get('A6API_BASE_URL', ''))
+
 
 def env_list(name, default=""):
     """Читает список через запятую из переменной окружения."""
@@ -179,8 +190,7 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_THROTTLE_RATES': {
         'login': os.environ.get('DJANGO_LOGIN_RATE', '10/min'),  # защита от перебора паролей
-        'photo_latex': os.environ.get('DJANGO_PHOTO_LATEX_RATE', '60/hour'),  # бережём лимит GigaChat
-        'paddle_poll': '300/min',
+        'photo_latex': os.environ.get('DJANGO_PHOTO_LATEX_RATE', '60/hour'),
         'parent': os.environ.get('DJANGO_PARENT_RATE', '60/min'),  # страница родителя без входа
     },
     # Сколько прокси стоит перед Django (Caddy = 1). Нужно, чтобы лимит входа
@@ -193,19 +203,6 @@ REST_FRAMEWORK = {
 # Сколько дней живёт токен входа
 AUTH_TOKEN_TTL_DAYS = int(os.environ.get('DJANGO_TOKEN_TTL_DAYS', '30'))
 
-
-# --- Фото задания → LaTeX (api/photo_latex.py) -------------------------------
-
-# Ключ авторизации из кабинета developers.sber.ru (GigaChat API). Пусто — функция выключена
-GIGACHAT_AUTH_KEY = os.environ.get('GIGACHAT_AUTH_KEY', '').strip()
-GIGACHAT_SCOPE = os.environ.get('GIGACHAT_SCOPE', 'GIGACHAT_API_PERS')
-GIGACHAT_MODEL = os.environ.get('GIGACHAT_MODEL', 'GigaChat-2-Max')
-# Корневой и промежуточный сертификаты Минцифры (с gu-st.ru) — ими подписан сертификат GigaChat
-GIGACHAT_CA_BUNDLE = BASE_DIR / 'certs' / 'russian_trusted_ca.pem'
-TESSERACT_CMD = os.environ.get('TESSERACT_CMD', 'tesseract')
-# Секретный API-ключ сервисного аккаунта Yandex Cloud с ролью ai.vision.user
-YANDEX_OCR_API_KEY = os.environ.get('YANDEX_OCR_API_KEY', '').strip()
-PADDLE_OCR_TOKEN = os.environ.get('PADDLE_OCR_TOKEN', '').strip()
 
 # Созвоны (LiveKit). Ключ и секрет — те же, что в конфиге livekit-server.
 # LIVEKIT_URL — адрес для браузера (wss://…); пусто — тот же сайт по пути /livekit

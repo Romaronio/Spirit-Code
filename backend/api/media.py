@@ -53,4 +53,9 @@ def protected_media(request, path):
     """Раздача файлов при локальной разработке (DEBUG) с той же проверкой подписи"""
     if not is_valid(path, request.GET.get('s', '')):
         return HttpResponseForbidden('Ссылка недействительна или устарела')
-    return serve(request, path, document_root=settings.MEDIA_ROOT)
+    response = serve(request, path, document_root=settings.MEDIA_ROOT)
+    if path.lower().endswith('.svg'):
+        response['Content-Type'] = 'image/svg+xml'
+        response['Content-Security-Policy'] = "sandbox; default-src 'none'"
+        response['X-Content-Type-Options'] = 'nosniff'
+    return response

@@ -1,3 +1,5 @@
+import { MARKDOWN_IMAGE, markdownFence, markdownTable, type CellAlignment } from './taskMarkdown'
+
 // Разбор документа LaTeX с заданиями в простое дерево блоков,
 // которое рисует компонент LatexDocument. Это не полноценный TeX:
 // понимаем то, что встречается в заданиях (стиль Spirit Code — \zadacha{N}
@@ -9,8 +11,10 @@ export type Inline =
   | { t: 'b' | 'i' | 'u' | 'tt' | 'sc' | 'small' | 'box'; c: Inline[] }
   | { t: 'color'; color: string; c: Inline[] }
   | { t: 'math'; v: string }
+  | { t: 'mathError'; v: string }
   | { t: 'code'; v: string }
   | { t: 'link'; href: string; c: Inline[] }
+  | { t: 'inlineImage'; name: string; alt: string }
   | { t: 'br' }
 
 export type Block =
@@ -22,7 +26,7 @@ export type Block =
   | { t: 'math'; v: string }
   | { t: 'code'; v: string }
   | { t: 'img'; name: string; width?: string }
-  | { t: 'table'; rows: Inline[][][] }
+  | { t: 'table'; rows: TableCell[][]; header?: TableCell[] }
   | { t: 'align'; align: 'center' | 'left' | 'right'; c: Block[] }
   | { t: 'quote'; c: Block[] }
   | { t: 'frame'; c: Block[] }
@@ -30,12 +34,13 @@ export type Block =
 
 export type ListKind = 'ul' | '1' | 'a' | 'A' | 'i' | 'I' | 'desc'
 
+type TableCell = { content: Inline[]; align?: CellAlignment; span?: number }
+
 // Внутри разбора абзацы собираются из «строчных» кусков; par — граница абзаца
 type Item = Inline | Block | { t: 'par' }
 
 const BLOCK_TYPES = new Set(['p', 'task', 'hr', 'h', 'list', 'img', 'table', 'align', 'quote', 'frame', 'figure', 'par'])
 // math и code бывают и строчными, и блочными — блочные помечаем отдельно
-const blockMath = (v: string): Block => ({ t: 'math', v })
 const blockCode = (v: string): Block => ({ t: 'code', v })
 const DISPLAY = new WeakSet<object>()
 
@@ -54,6 +59,8 @@ const VERBATIM_ENVS = ['verbatim', 'verbatim*', 'Verbatim', 'lstlisting', 'minte
 const MATH_ENVS = [
   'equation', 'equation*', 'align', 'align*', 'gather', 'gather*', 'multline', 'multline*',
   'flalign', 'flalign*', 'alignat', 'alignat*', 'eqnarray', 'eqnarray*', 'displaymath', 'math',
+  'array', 'matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix',
+  'cases', 'dcases', 'rcases', 'drcases', 'aligned', 'alignedat', 'gathered', 'split',
 ]
 
 const SYMBOLS: Record<string, string> = {
@@ -103,16 +110,31 @@ export function documentBody(src: string): string {
 // Текст рисунка TikZ, по которому он ищется среди собранных сервером.
 // Держать в согласии с extract_figures в backend/api/tikz.py
 function figureKey(body: string): string {
-  return String.raw`\begin{tikzpicture}${body}\end{tikzpicture}`.replace(/\s+/g, ' ').trim()
+  return stripComments(String.raw`\begin{tikzpicture}${body}\end{tikzpicture}`).replace(/\s+/g, ' ').trim()
 }
 
 // Убирает комментарии %…, не трогая \% и содержимое окружений с кодом
 // (в коде на Python знак % — это остаток от деления)
-export function stripComments(src: string): string {
+export function stripComments(src: string, preservePercent = false): string {
+  if (preservePercent) return src
   let out = ''
   let i = 0
   while (i < src.length) {
     const ch = src[i]
+    if (i === 0 || src[i - 1] === '\n') {
+      const markdown = markdownFence(src, i) ?? markdownTable(src, i)
+      if (markdown) {
+        out += src.slice(i, markdown.end)
+        i = markdown.end
+        continue
+      }
+    }
+    const literal = markdownLiteral(src, i)
+    if (literal) {
+      out += literal[0]
+      i += literal[0].length
+      continue
+    }
     if (ch === '\\') {
       const verb = matchVerbatimStart(src, i)
       if (verb) {
@@ -255,6 +277,13 @@ function splitTopLevel(src: string, sep: RegExp): string[] {
   while (i < src.length) {
     const ch = src[i]
     if (ch === '\\') {
+      if (src[i + 1] === '(' || src[i + 1] === '[') {
+        const close = src.indexOf(src[i + 1] === '(' ? '\\)' : '\\]', i + 2)
+        if (close !== -1) {
+          i = close + 2
+          continue
+        }
+      }
       if (src.startsWith('\\begin{', i)) {
         const name = src.slice(i + 7, src.indexOf('}', i))
         if (VERBATIM_ENVS.includes(name)) {
@@ -310,12 +339,17 @@ function plainText(s: string): string {
 
 // ---------- основной разбор ----------
 
-function parseItems(src: string): Item[] {
+function markdownLiteral(src: string, i: number) {
+  if (src[i] === '!') return MARKDOWN_IMAGE.exec(src.slice(i))
+  if (src[i] === '\x60' && src[i - 1] !== '\x60') return /^\x60([^\x60\n]+)\x60(?!\x60)/.exec(src.slice(i))
+}
+
+function parseItems(src: string, markdown = false): Item[] {
   const items: Item[] = []
   let text = ''
 
   const flush = () => {
-    if (text) items.push({ t: 'text', v: plainText(text) })
+    if (text) items.push({ t: 'text', v: markdown ? text : plainText(text) })
     text = ''
   }
   const push = (item: Item) => {
@@ -326,49 +360,92 @@ function parseItems(src: string): Item[] {
   let i = 0
   while (i < src.length) {
     const ch = src[i]
+    if (i === 0 || src[i - 1] === '\n') {
+      const fence = markdownFence(src, i)
+      if (fence) {
+        push(display(blockCode(fence.code)))
+        i = fence.end
+        continue
+      }
+      const table = markdownTable(src, i)
+      if (table) {
+        const cells = (row: string[]) => row.map((cell, j) => ({ content: parseInlines(cell, true), align: table.align[j] }))
+        push({ t: 'table', header: cells(table.header), rows: table.rows.map(cells) })
+        i = table.end
+        continue
+      }
+      if (markdown) {
+        const heading = /^ {0,3}(#{1,6})[ \t]+([^\n]+)/.exec(src.slice(i))
+        if (heading) {
+          const level = Math.min(heading[1].length, 3) as 1 | 2 | 3
+          push({ t: 'h', level, c: parseInlines(heading[2], true) })
+          i += heading[0].length
+          continue
+        }
+        const list = readMarkdownList(src, i)
+        if (list) {
+          push(list.block)
+          i = list.end
+          continue
+        }
+      }
+    }
+    const literal = markdownLiteral(src, i)
+    if (literal) {
+      push(ch === '!' ? { t: 'inlineImage', name: literal[2] ?? literal[3], alt: literal[1] } : { t: 'code', v: literal[1] })
+      i += literal[0].length
+      continue
+    }
+    if (markdown && (ch === '*' || (ch === '_' && !/[\p{L}\d]/u.test(src[i - 1] ?? '')))) {
+      const emphasis = /^(\*{1,2}|_{1,2})(?=\S)([^\n]+?\S|\S)\1(?![*_])/.exec(src.slice(i))
+      if (emphasis) {
+        push({ t: emphasis[1].length === 2 ? 'b' : 'i', c: parseInlines(emphasis[2], true) })
+        i += emphasis[0].length
+        continue
+      }
+    }
 
     // Пустая строка — новый абзац
     if (ch === '\n') {
       let j = i + 1
       while (src[j] === ' ' || src[j] === '\t' || src[j] === '\r') j++
       if (src[j] === '\n') {
-        while (src[j] === '\n' || src[j] === ' ' || src[j] === '\t' || src[j] === '\r') j++
         push({ t: 'par' })
-        i = j
+        i = j + 1
         continue
       }
-      text += ' '
+      if (markdown && text.endsWith('  ')) push({ t: 'br' })
+      else text += ' '
       i++
       continue
     }
 
     if (ch === '$') {
       if (src[i + 1] === '$') {
-        const end = src.indexOf('$$', i + 2)
-        const stop = end === -1 ? src.length : end
-        push(display(blockMath(src.slice(i + 2, stop).trim())))
-        i = stop + 2
+        const end = findClosingMath(src, i + 2, '$$')
+        push(end < src.length ? mathItem(src.slice(i + 2, end), true) : { t: 'mathError', v: '$$' })
+        i = end < src.length ? end + 2 : i + 2
         continue
       }
-      const end = findClosingDollar(src, i + 1)
-      push({ t: 'math', v: src.slice(i + 1, end).trim() })
-      i = end + 1
+      const end = findClosingMath(src, i + 1, '$')
+      push(end < src.length ? mathItem(src.slice(i + 1, end), false) : { t: 'mathError', v: '$' })
+      i = end < src.length ? end + 1 : i + 1
       continue
     }
 
-    if (ch === '{' ) {
+    if (ch === '{' && !markdown) {
       const [inner, next] = readGroup(src, i)
       flush()
       items.push(...parseItems(inner))
       i = next
       continue
     }
-    if (ch === '}') {
+    if (ch === '}' && !markdown) {
       i++
       continue
     }
     if (ch === '&') {
-      text += ' '
+      text += markdown ? '&' : ' '
       i++
       continue
     }
@@ -384,7 +461,7 @@ function parseItems(src: string): Item[] {
     if (next === undefined) break
 
     // Экранированные символы и короткие команды
-    if ('%&#_{}$'.includes(next)) {
+    if ('%&#_{}$|'.includes(next) || (markdown && '*[]'.includes(next))) {
       text += next
       i += 2
       continue
@@ -403,18 +480,10 @@ function parseItems(src: string): Item[] {
       i += 2
       continue
     }
-    if (next === '(') {
-      const end = src.indexOf('\\)', i + 2)
-      const stop = end === -1 ? src.length : end
-      push({ t: 'math', v: src.slice(i + 2, stop).trim() })
-      i = stop + 2
-      continue
-    }
-    if (next === '[') {
-      const end = src.indexOf('\\]', i + 2)
-      const stop = end === -1 ? src.length : end
-      push(display(blockMath(src.slice(i + 2, stop).trim())))
-      i = stop + 2
+    if (next === '(' || next === '[') {
+      const end = findClosingMath(src, i + 2, next === '(' ? '\\)' : '\\]')
+      push(end < src.length ? mathItem(src.slice(i + 2, end), next === '[') : { t: 'mathError', v: src.slice(i, i + 2) })
+      i = end < src.length ? end + 2 : i + 2
       continue
     }
 
@@ -443,7 +512,10 @@ function parseItems(src: string): Item[] {
     if (name === 'begin') {
       const [env, after] = readGroup(src, pos)
       const [body, endPos] = findEnd(src, env, after)
-      const item = parseEnvironment(env, body)
+      const close = '\\end{' + env + '}'
+      const item = MATH_ENVS.includes(env) && !src.slice(0, endPos).endsWith(close)
+        ? { t: 'mathError' as const, v: src.slice(i, endPos) }
+        : parseEnvironment(env, body)
       if (item) {
         if (Array.isArray(item)) {
           flush()
@@ -489,7 +561,7 @@ function parseItems(src: string): Item[] {
       continue
     }
 
-    if (name === 'includegraphics' || name === 'includegraphics*') {
+    if (name === 'includegraphics' || name === 'includegraphics*' || name === 'includesvg') {
       const [opts, afterOpts] = readOptional(src, pos)
       const [file, after] = readArg(src, afterOpts)
       push({ t: 'img', name: file.trim(), width: imageWidth(opts) })
@@ -595,14 +667,13 @@ const HEADINGS: Record<string, 1 | 2 | 3> = {
   part: 1, chapter: 1, section: 1, subsection: 2, subsubsection: 3, paragraph: 3, subparagraph: 3,
 }
 
-// Закрывающий $ строчной формулы (\$ внутри формулы не закрывает её)
-function findClosingDollar(src: string, from: number): number {
+// An escaped delimiter is part of the formula.
+function findClosingMath(src: string, from: number, delimiter: string): number {
   for (let i = from; i < src.length; i++) {
+    if (src.startsWith(delimiter, i)) return i
     if (src[i] === '\\') {
       i++
-      continue
     }
-    if (src[i] === '$') return i
   }
   return src.length
 }
@@ -635,8 +706,8 @@ function parseEnvironment(env: string, body: string): Item | Item[] | null {
 
   if (MATH_ENVS.includes(name)) {
     const kind = name.startsWith('eqnarray') ? 'align*' : name
-    if (kind === 'displaymath' || kind === 'math') return display(blockMath(body.trim()))
-    return display(blockMath(`\\begin{${kind}}${body}\\end{${kind}}`))
+    if (kind === 'displaymath' || kind === 'math') return mathItem(body, true)
+    return mathItem(`\\begin{${kind}}${body}\\end{${kind}}`, true)
   }
 
   if (name === 'itemize' || name === 'enumerate' || name === 'description') {
@@ -652,7 +723,7 @@ function parseEnvironment(env: string, body: string): Item | Item[] | null {
     return { t: 'quote', c: parseBlocks(body) }
   }
 
-  if (/^(tabular\*?|tabularx|tabulary|longtable|array)$/.test(name)) {
+  if (/^(tabular\*?|tabularx|tabulary|longtable)$/.test(name)) {
     return parseTable(name, body)
   }
 
@@ -712,16 +783,84 @@ function parseList(name: string, body: string): Block {
   return { t: 'list', kind: allLabeled ? 'desc' : kind, start, items }
 }
 
+function readMarkdownList(src: string, start: number) {
+  const marker = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)([^\n]*)/
+  const first = marker.exec(src.slice(start))
+  if (!first) return
+  const ordered = /^\d/.test(first[2])
+  const items: Block[][] = []
+  let end = start
+  while (end < src.length) {
+    const item = marker.exec(src.slice(end))
+    if (!item || item[1] !== first[1] || /^\d/.test(item[2]) !== ordered) break
+    const indent = item[1].length + item[2].length + item[3].length
+    const lines = [item[4]]
+    end += item[0].length + 1
+    while (end < src.length && src.startsWith(' '.repeat(indent), end)) {
+      const newline = src.indexOf('\n', end)
+      const lineEnd = newline < 0 ? src.length : newline
+      lines.push(src.slice(end + indent, lineEnd))
+      end = lineEnd + 1
+    }
+    items.push(parseBlocks(lines.join('\n'), true))
+  }
+  const block: Block = { t: 'list', kind: ordered ? '1' : 'ul', start: ordered ? Number.parseInt(first[2], 10) : 1, items }
+  return { block, end }
+}
+
+// A tabular sent to KaTeX is only rewritten when its preamble and cell syntax
+// have a straightforward math-mode equivalent. Text-mode tables stay HTML.
+function normalizeMathTables(tex: string): string {
+  return tex.replace(/\\begin\{tabular\}\s*\{([lcr|\s]+)\}((?:(?!\\begin\{tabular\})[\s\S])*?)\\end\{tabular\}/g,
+    (source, columns: string, body: string) => {
+      if (!/[lcr]/.test(columns) || /\$|\\(?:begin|end|multicolumn|multirow|cline|toprule|midrule|bottomrule|newline|par)\b/.test(body)) return source
+      return '\\begin{array}{' + columns.replace(/\s+/g, '') + '}' + body + '\\end{array}'
+    })
+}
+
+function mathItem(source: string, block: boolean): Item {
+  const tex = normalizeMathTables(source.trim())
+  // Keep the rows and cells of a text-mode table pasted inside math delimiters
+  // when its column spec or commands would not survive conversion to array.
+  const environment = /^\\begin\{(tabular\*?|tabularx|tabulary|longtable|tikzpicture)\}/.exec(tex)
+  if (environment) {
+    const name = environment[1]
+    const [body, after] = findEnd(tex, name, environment[0].length)
+    if (after === tex.length && tex.endsWith('\\end{' + name + '}')) {
+      return name === 'tikzpicture' ? { t: 'figure', source: figureKey(body) } : parseTable(name, body)
+    }
+  }
+  const item: Inline = { t: 'math', v: tex }
+  return block ? display(item) : item
+}
+
 function parseTable(name: string, body: string): Block {
   let pos = 0
   if (name === 'tabular*' || name === 'tabularx' || name === 'tabulary') pos = readArg(body, pos)[1] // ширина
   pos = readOptional(body, pos)[1]
-  if (name !== 'longtable' || body.trimStart().startsWith('{')) pos = readArg(body, pos)[1] // колонки
+  const [columns, afterColumns] = readArg(body, pos)
+  pos = afterColumns
+  const alignments = columnAlignments(columns)
   const rows = splitTopLevel(body.slice(pos), /^\\\\(\[[^\]]*\])?/)
     .map((row) => row.replace(/\\(hline|toprule|midrule|bottomrule|endhead|endfirsthead)(?![a-zA-Z])/g, '').replace(/\\cline\{[^}]*\}/g, ''))
     .filter((row) => row.trim() !== '')
-    .map((row) => splitTopLevel(row, /^&/).map((cell) => parseInlines(cell.replace(/\\multicolumn\{\d+\}\{[^}]*\}/g, ''))))
+    .map((row) => {
+      let column = 0
+      return splitTopLevel(row, /^&/).map((cell): TableCell => {
+        const combined = /^\s*\\multicolumn\s*\{(\d+)\}\s*\{([^}]*)\}/.exec(cell)
+        const span = combined ? Math.max(1, Math.min(1000, Number(combined[1]))) : 1
+        const align = (combined && columnAlignments(combined[2])[0]) || alignments[column]
+        column += span
+        return { content: parseInlines((combined ? cell.slice(combined[0].length) : cell).trim()), align, span }
+      })
+    })
   return { t: 'table', rows }
+}
+
+function columnAlignments(spec: string): CellAlignment[] {
+  if (!/^[lcr|\s]+$/.test(spec)) return []
+  return Array.from(spec.matchAll(/[lcr]/g), ([column]) =>
+    column === 'c' ? 'center' : column === 'r' ? 'right' : 'left')
 }
 
 // Текст аргумента без разметки (для номера задачи)
@@ -734,9 +873,9 @@ function inlineText(items: Inline[]): string {
 }
 
 // Только строчное содержимое (для аргументов \textbf{…} и т.п.)
-export function parseInlines(src: string): Inline[] {
+export function parseInlines(src: string, markdown = false): Inline[] {
   const result: Inline[] = []
-  for (const item of parseItems(src)) {
+  for (const item of parseItems(src, markdown)) {
     if (!isBlock(item)) result.push(item as Inline)
     else if (item.t === 'math') result.push({ t: 'math', v: item.v })
     else if (item.t === 'code') result.push({ t: 'code', v: item.v })
@@ -747,7 +886,7 @@ export function parseInlines(src: string): Inline[] {
 }
 
 // Собирает строчные куски в абзацы
-function parseBlocks(src: string): Block[] {
+function parseBlocks(src: string, markdown = false): Block[] {
   const blocks: Block[] = []
   let para: Inline[] = []
 
@@ -766,7 +905,7 @@ function parseBlocks(src: string): Block[] {
     para = []
   }
 
-  for (const item of parseItems(src)) {
+  for (const item of parseItems(src, markdown)) {
     if (!isBlock(item)) {
       para.push(item as Inline)
       continue
@@ -803,13 +942,26 @@ export interface LatexDoc {
 }
 
 export function parseLatex(src: string): LatexDoc {
-  const blocks = parseBlocks(stripComments(documentBody(src.replace(/\r\n?/g, '\n'))))
+  const body = documentBody(src.replace(/\r\n?/g, '\n'))
+  const legacyDocument = /\\(?:documentclass|usepackage|textbf|textit|noindent)\b|\\begin\{(?:document|enumerate|itemize|tekst|verbatim|tabular)\}/.test(src)
+  const blocks = parseBlocks(stripComments(body, !legacyDocument), !legacyDocument)
   const images: string[] = []
   let tasks = 0
+  const walkInlines = (items: Inline[]) => {
+    for (const item of items) {
+      if (item.t === 'inlineImage' && !externalImageUrl(item.name)) images.push(item.name)
+      else if ('c' in item) walkInlines(item.c)
+    }
+  }
   const walk = (list: Block[]) => {
     for (const b of list) {
       if (b.t === 'task') tasks++
       else if (b.t === 'img') images.push(b.name)
+      else if (b.t === 'p' || b.t === 'h') walkInlines(b.c)
+      else if (b.t === 'table') {
+        b.header?.forEach(cell => walkInlines(cell.content))
+        b.rows.forEach(row => row.forEach(cell => walkInlines(cell.content)))
+      }
       else if (b.t === 'list') b.items.forEach(walk)
       else if (b.t === 'align' || b.t === 'quote' || b.t === 'frame') walk(b.c)
     }
@@ -820,6 +972,19 @@ export function parseLatex(src: string): LatexDoc {
 
 // Имя файла без папок и расширения, в нижнем регистре: «img/Graph.PNG» → «graph»
 export function imageKey(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? name
-  return base.replace(/\.[a-zA-Z0-9]+$/, '').trim().toLowerCase()
+  return imageFilename(name).replace(/\.[a-z0-9]+$/, '')
+}
+
+export function imageFilename(name: string): string {
+  return (name.split(/[\\/]/).pop() ?? name).trim().toLowerCase()
+}
+
+export function externalImageUrl(name: string): string | undefined {
+  if (!/^https?:\/\//i.test(name)) return
+  try {
+    const url = new URL(name)
+    if (!url.username && !url.password) return url.href
+  } catch {
+    return
+  }
 }

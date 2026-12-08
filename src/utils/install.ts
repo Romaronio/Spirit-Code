@@ -10,15 +10,37 @@ interface InstallPromptEvent extends Event {
 
 export type InstallPlatform = 'ios' | 'android'
 
+const installKey = 'spirit.installation'
 const standalone = window.matchMedia('(display-mode: standalone)')
 let deferred: InstallPromptEvent | null = null
-let installed = false
+let rememberedInstallation = readInstallation()
+let relatedAppInstalled = false
 const listeners = new Set<() => void>()
 const notify = () => listeners.forEach((l) => l())
 
+function readInstallation() {
+  try {
+    const value = localStorage.getItem(installKey)
+    return value === 'native' || value === 'manual' ? value : null
+  } catch {
+    return null
+  }
+}
+
+function rememberInstallation(value: typeof rememberedInstallation) {
+  rememberedInstallation = value
+  try {
+    if (value) localStorage.setItem(installKey, value)
+    else localStorage.removeItem(installKey)
+  } catch {
+    // В браузере с ограниченным хранилищем запоминаем выбор до перезагрузки.
+  }
+  notify()
+}
+
 function installationMode(): 'prompt' | InstallPlatform | null {
   const iosNavigator = navigator as Navigator & { standalone?: boolean }
-  if (installed || standalone.matches || iosNavigator.standalone) return null
+  if (rememberedInstallation || relatedAppInstalled || standalone.matches || iosNavigator.standalone) return null
   if (deferred) return 'prompt'
 
   const { userAgent, maxTouchPoints } = navigator
@@ -34,16 +56,31 @@ function subscribe(listener: () => void) {
 
 export function setupInstall() {
   standalone.addEventListener('change', notify)
+  window.addEventListener('storage', (event) => {
+    if (event.key !== installKey && event.key !== null) return
+    rememberedInstallation = readInstallation()
+    notify()
+  })
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault() // своё окно браузер покажет по нажатию нашей кнопки
     deferred = e as InstallPromptEvent
-    notify()
+    // Браузер снова предлагает установку, например после удаления приложения.
+    if (rememberedInstallation === 'native') rememberInstallation(null)
+    else notify()
   })
   window.addEventListener('appinstalled', () => {
-    installed = true
     deferred = null
-    notify()
+    rememberInstallation('native')
   })
+
+  const installNavigator = navigator as Navigator & {
+    getInstalledRelatedApps?: () => Promise<Array<{ platform: string }>>
+  }
+  void installNavigator.getInstalledRelatedApps?.().then((apps) => {
+    relatedAppInstalled = apps.some(({ platform }) => platform === 'webapp')
+    notify()
+  }).catch(() => {})
+
   // Service worker нужен браузеру для установки; в разработке не мешаем Vite
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     window.addEventListener('load', () => {
@@ -56,6 +93,10 @@ export function useInstallMode() {
   return useSyncExternalStore(subscribe, installationMode)
 }
 
+export function confirmInstalled() {
+  rememberInstallation('manual')
+}
+
 export async function promptInstall() {
   const event = deferred
   if (!event) return
@@ -63,7 +104,7 @@ export async function promptInstall() {
   try {
     await event.prompt()
     const { outcome } = await event.userChoice
-    if (outcome === 'accepted') installed = true
+    if (outcome === 'accepted') rememberInstallation('native')
   } catch (error) {
     console.error('Установка приложения:', error)
   } finally {

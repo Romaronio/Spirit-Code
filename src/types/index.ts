@@ -223,13 +223,13 @@ export interface TypingModeSummary extends TypingStatsSummary {
   language: TypingLanguage
 }
 
-export type ImportedAnswerSource = 'solver' | 'gigachat'
+export type ImportedAnswerSource = 'solver'
 
 // Ответ распознавания фото задания (POST /api/photo-latex/)
 export interface PhotoLatexResult {
   latex: string
-  ocr_text: string // распознанный текст для сверки
   warnings: string[]
+  figures?: { task_index: number; name: string; content: string }[]
   tasks?: string[] // отдельные тела задач при импорте DOCX
   answers?: (string | null)[] // предполагаемые краткие ответы в порядке tasks
   answer_sources?: (ImportedAnswerSource | null)[]

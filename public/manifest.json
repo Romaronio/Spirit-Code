@@ -7,6 +7,9 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "related_applications": [
+    { "platform": "webapp", "url": "/manifest.json" }
+  ],
   "background_color": "#f1e8da",
   "theme_color": "#f1e8da",
   "icons": [

@@ -2,10 +2,8 @@ import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import styles from './SiteHeader.module.css'
 import type { User } from '../../types'
-import { promptInstall, useInstallMode, type InstallPlatform } from '../../utils/install'
 import { canReview } from '../../utils/roles'
 import StartLessonDialog, { type LessonStartOptions } from '../CallsBar/StartLessonDialog'
-import InstallHelpDialog from './InstallHelpDialog'
 
 // Раздел, который сейчас открыт, — его кнопка белая, остальные оранжевые
 export type SiteSection = 'home' | 'mistakes' | 'typing'
@@ -20,11 +18,9 @@ interface Props {
   mistakes?: { count: number; onToggle: () => void } // главная, ученик: кнопка «РНО»
 }
 
-// Шапка сайта во всю ширину: логотип, разделы, «Установить приложение», «Выйти»
+// Шапка сайта во всю ширину: логотип, разделы, «Выйти»
 function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes, lessonStartOptions }: Props) {
-  const installMode = useInstallMode()
   const isReviewer = canReview(user.role)
-  const [installHelp, setInstallHelp] = useState<InstallPlatform | null>(null)
   const [showLessonDialog, setShowLessonDialog] = useState(false)
   const navClass = (section: SiteSection) =>
     `${styles.navLink} ${current === section ? styles.navActive : styles.navAccent}`
@@ -82,24 +78,10 @@ function SiteHeader({ user, current, onLogout, onHome, subjectSwitcher, mistakes
             </button>
           )}
         </nav>
-        {installMode && (
-          <button
-            type="button"
-            className={styles.install}
-            aria-haspopup="dialog"
-            onClick={() => {
-              if (installMode === 'prompt') void promptInstall()
-              else setInstallHelp(installMode)
-            }}
-          >
-            ⤓ Установить приложение
-          </button>
-        )}
         <button type="button" className={styles.logout} onClick={onLogout}>
           Выйти
         </button>
       </div>
-      {installHelp && <InstallHelpDialog platform={installHelp} onClose={() => setInstallHelp(null)} />}
       {user.role === 'teacher' && lessonStartOptions && showLessonDialog && (
         <StartLessonDialog {...lessonStartOptions} onClose={() => setShowLessonDialog(false)} />
       )}

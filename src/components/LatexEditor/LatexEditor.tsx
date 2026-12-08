@@ -3,6 +3,7 @@ import styles from './LatexEditor.module.css'
 import LatexDocument, { type DocFile } from '../LatexDocument/LatexDocument'
 import { imageKey, parseLatex } from '../../utils/latex'
 import { photoToLatex } from '../../services/api'
+import { recognizedFigureFile, type FileEntry } from '../../utils/uploads'
 
 // Как MAX_LATEX_LENGTH на сервере: больше — сервер всё равно не примет
 const MAX_LATEX_LENGTH = 200_000
@@ -19,13 +20,14 @@ interface Props {
   value: string
   onChange: (value: string) => void
   files?: DocFile[] // уже прикреплённые файлы — в них ищутся картинки
-  pendingNames?: string[] // файлы, выбранные, но ещё не сохранённые
+  pendingFiles?: DocFile[] // файлы, выбранные, но ещё не сохранённые
+  onRecognizedFiles?: (files: FileEntry[]) => void
   showHint?: boolean // подсказка про .tex, фото и картинки под полем
   taskNumber?: number // номер задания — предпросмотр подписывает им плашки, как увидит ученик
 }
 
 // Поле для кода LaTeX с заданиями и предпросмотром того, что увидит ученик
-function LatexEditor({ label, value, onChange, files = [], pendingNames = [], showHint = true, taskNumber }: Props) {
+function LatexEditor({ label, value, onChange, files = [], pendingFiles = [], onRecognizedFiles, showHint = true, taskNumber }: Props) {
   const [showPreview, setShowPreview] = useState(false)
   const [fileError, setFileError] = useState('')
   const [isDragging, setIsDragging] = useState(false)
@@ -34,12 +36,15 @@ function LatexEditor({ label, value, onChange, files = [], pendingNames = [], sh
 
   // Распознавание идёт секунды — к его концу учитель мог поправить текст, берём свежий
   const valueRef = useRef(value)
+  const recognition = useRef<AbortController | null>(null)
+  useEffect(() => () => recognition.current?.abort(), [])
   useEffect(() => {
     valueRef.current = value
   }, [value])
 
   const doc = useMemo(() => parseLatex(value), [value])
-  const known = new Set([...files.map((f) => f.name), ...pendingNames].map(imageKey))
+  const previewFiles = [...files, ...pendingFiles]
+  const known = new Set(previewFiles.map((f) => imageKey(f.name)))
   const missing = doc.images.filter((name) => !known.has(imageKey(name)))
 
   // Код из .tex-файла подставляется в поле — дальше его можно править как обычно
@@ -60,25 +65,35 @@ function LatexEditor({ label, value, onChange, files = [], pendingNames = [], sh
 
   // Каждое фото — отдельная задача, дописывается в конец со следующим номером
   async function recognizePhotos(photos: File[]) {
-    if (photoStatus || photos.length === 0) return
+    if (recognition.current || photos.length === 0) return
+    const controller = new AbortController()
+    recognition.current = controller
     setFileError('')
     setPhotoWarnings([])
     const warnings: string[] = []
     for (const [i, photo] of photos.entries()) {
       setPhotoStatus(photos.length > 1 ? `Распознаю фото ${i + 1} из ${photos.length}…` : 'Распознаю фото…')
-      const current = valueRef.current
-      const number = parseLatex(current).tasks + 1
+      const number = parseLatex(valueRef.current).tasks + 1
       try {
-        const result = await photoToLatex(photo, number)
-        const next = current.trim() ? `${current.trimEnd()}\n\n\\razdel\n\n${result.latex}\n` : `${result.latex}\n`
-        valueRef.current = next
-        onChange(next)
+        const result = await photoToLatex(photo, number, controller.signal)
+        if (controller.signal.aborted) return
+        if (result.latex.trim()) {
+          const figures = (result.figures ?? []).map(recognizedFigureFile)
+          if (figures.length && !onRecognizedFiles) throw new Error('В этом редакторе нельзя прикрепить рисунки')
+          const current = valueRef.current
+          const next = current.trim() ? `${current.trimEnd()}\n\n\\razdel\n\n${result.latex}\n` : `${result.latex}\n`
+          if (figures.length) onRecognizedFiles?.(figures)
+          valueRef.current = next
+          onChange(next)
+        }
         warnings.push(...result.warnings.map((w) => `Задача ${number}: ${w}`))
       } catch (err) {
+        if (controller.signal.aborted) return
         warnings.push(`${photo.name}: ${err instanceof Error ? err.message : 'не получилось распознать'}`)
         break // скорее всего, и следующие не пройдут (нет связи, лимит) — не тратим время
       }
     }
+    recognition.current = null
     setPhotoWarnings(warnings)
     setPhotoStatus('')
   }
@@ -159,7 +174,7 @@ function LatexEditor({ label, value, onChange, files = [], pendingNames = [], sh
           <input type="file" accept=".tex,text/x-tex" className={styles.hiddenInput} onChange={handleTexFile} />
         </label>
         <label className={`${styles.toggle} ${photoStatus ? styles.disabled : ''}`} title="Можно и вставить скриншот в поле через Ctrl+V">
-          📷 Из фото
+          📷 Из фото через Gemini
           <input
             type="file"
             accept={PHOTO_ACCEPT}
@@ -180,25 +195,24 @@ function LatexEditor({ label, value, onChange, files = [], pendingNames = [], sh
       )}
       {showHint && (
         <p className={styles.hint}>
-          Вставьте код целиком, загрузите или перетащите .tex — преамбулу удалять не нужно. Фото или скриншот задания
-          (кнопкой, перетаскиванием или Ctrl+V) превратится в LaTeX — проверьте результат в предпросмотре. Картинки из{' '}
-          <code>\includegraphics</code> прикрепите файлами с теми же именами.
+          Используйте Markdown для текста и таблиц, LaTeX для формул. Схемы прикрепите как SVG или PNG и вставьте
+          через <code>![Описание](имя-файла.png)</code>. Проверьте результат в предпросмотре.
         </p>
       )}
-      {value.trim() && (
+      {value.trim() && (doc.tasks > 0 || missing.length > 0) && (
         <p className={styles.summary}>
-          {doc.tasks > 0 ? `Заданий: ${doc.tasks}` : 'Плашек \\zadacha не найдено — будет показан просто текст'}
-          {missing.length > 0 && <span className={styles.warning}> · Нет картинок: {missing.join(', ')}</span>}
+          {doc.tasks > 0 && `Заданий: ${doc.tasks}`}
+          {missing.length > 0 && <span className={styles.warning}>{doc.tasks > 0 && ' · '}Нет картинок: {missing.join(', ')}</span>}
         </p>
       )}
       {value.trim() && (
-        <button type="button" className={styles.toggle} onClick={() => setShowPreview((v) => !v)}>
-          {showPreview ? 'Скрыть предпросмотр' : '👁 Как увидит ученик'}
+        <button type="button" className={styles.toggle} aria-expanded={showPreview} onClick={() => setShowPreview((v) => !v)}>
+          {showPreview ? 'Скрыть предпросмотр' : 'Предпросмотр глазами ученика'}
         </button>
       )}
       {showPreview && value.trim() && (
         <div className={styles.preview}>
-          <LatexDocument source={value} files={files} taskNumber={taskNumber} />
+          <LatexDocument source={value} files={previewFiles} taskNumber={taskNumber} />
         </div>
       )}
     </div>

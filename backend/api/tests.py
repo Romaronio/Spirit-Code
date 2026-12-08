@@ -1020,6 +1020,36 @@ class TasksLatexTests(AuthTestCase):
     def patch(self, data):
         return self.client.patch(f'/api/assignments/{self.bio.id}/', data, format='multipart')
 
+    def test_mixed_task_markup_survives_multipart_database_and_json(self):
+        source = (
+            'Граф | Условие\n--- | ---\n'
+            r'![Граф](diagram.svg) | $\left\{\begin{array}{ll} x &= 1 \\ y &= 2 \end{array}\right.$'
+            '\n' + r'\[\begin{tabular}{c|c} 1 & 2 \\ 3 & 4 \end{tabular}\]'
+        )
+        tasks = [{'number': 5, 'latex': source}]
+        self.login_as(self.teacher)
+        response = self.patch({
+            'tasks_latex': source,
+            'numbered_tasks': json.dumps(tasks),
+            'homework': json.dumps({'tasks_latex': source, 'numbered_tasks': tasks}),
+        })
+        self.assertEqual(response.status_code, 200)
+        self.bio.refresh_from_db()
+        homework = Homework.objects.get(assignment=self.bio)
+        for saved in (self.bio, homework):
+            self.assertEqual(saved.tasks_latex, source)
+            self.assertEqual(saved.numbered_tasks, tasks)
+
+        for viewer in (self.teacher, self.anna):
+            with self.subTest(role=viewer.role):
+                self.login_as(viewer)
+                response = self.client.get(f'/api/assignments/{self.bio.id}/')
+                self.assertEqual(response.status_code, 200)
+                payload = response.json()
+                for data in (payload, payload['homework']):
+                    self.assertEqual(data['tasks_latex'], source)
+                    self.assertEqual(data['numbered_tasks'], tasks)
+
     def test_teacher_saves_classwork_and_homework_latex(self):
         self.login_as(self.teacher)
         response = self.patch({
@@ -1235,6 +1265,24 @@ class TaskFilesTests(AuthTestCase):
     def patch(self, data):
         return self.client.patch(f'/api/assignments/{self.bio.id}/', data, format='multipart')
 
+    def test_svg_attachment_uses_signed_image_response(self):
+        image = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+        response = self.patch({
+            'numbered_tasks': json.dumps([{'number': 5, 'latex': '![Graph](graph.svg)'}]),
+            'task_files_5': SimpleUploadedFile('graph.svg', image, content_type='image/svg+xml'),
+        })
+        self.assertEqual(response.status_code, 200)
+        self.login_as(self.anna)
+        payload = self.client.get(f'/api/assignments/{self.bio.id}/').json()
+        parts = urlsplit(payload['files'][0]['url'])
+        self.client.credentials()
+        self.assertEqual(self.client.get(parts.path).status_code, 403)
+        response = self.client.get(f'{parts.path}?{parts.query}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'image/svg+xml')
+        self.assertIn('sandbox', response['Content-Security-Policy'])
+        self.assertEqual(b''.join(response.streaming_content), image)
+
     def test_files_attached_to_numbers(self):
         response = self.patch({
             'numbered_tasks': json.dumps([{'number': 24, 'latex': 'x'}]),
@@ -1282,116 +1330,107 @@ def png_bytes():
     return out.getvalue()
 
 
-OCR_TEXT = 'Черепахе был дан алгоритм:\nПовтори 5 [Вперёд 33 Направо 135 Вперёд 33 Направо 45]\nНайдите площадь фигуры.'
+@override_settings(A6API_KEY='test-key', A6API_BASE_URL='https://gemini.example.invalid/v1/')
+class GeminiImportTests(AuthTestCase):
+    def upload(self, **data):
+        return self.client.post('/api/photo-latex/', data, format='multipart')
 
-
-@override_settings(GIGACHAT_AUTH_KEY='test-key')
-class PhotoLatexTests(AuthTestCase):
-    """Tesseract и GigaChat подменены — проверяем свою логику, без сети"""
-
-    def setUp(self):
-        super().setUp()
-        from unittest import mock
-        from . import photo_latex
-        ocr = mock.patch.object(photo_latex.subprocess, 'run',
-                                return_value=mock.Mock(stdout=OCR_TEXT.encode()))
-        self.ocr = ocr.start()
-        self.addCleanup(ocr.stop)
-        complete = mock.patch.object(photo_latex.gigachat, 'complete')
-        self.complete = complete.start()
-        self.addCleanup(complete.stop)
-
-    def upload(self, name='task.png', **data):
-        image = SimpleUploadedFile(name, png_bytes(), content_type='image/png')
-        return self.client.post('/api/photo-latex/', {'image': image, **data}, format='multipart')
-
-    def test_only_teacher(self):
+    def test_only_teacher_can_convert_tasks(self):
         self.login_as(self.anna)
-        self.assertEqual(self.upload().status_code, 403)
-        self.complete.assert_not_called()
+        with patch('api.gemini_latex.urlopen') as request:
+            self.assertEqual(self.upload(image=SimpleUploadedFile('task.png', png_bytes())).status_code, 403)
+        request.assert_not_called()
 
-    def test_returns_latex_without_warnings(self):
-        self.complete.return_value = (
-            '```latex\n\\zadacha{3}\n\\textbf{Повтори 5 [Вперёд 33 Направо 135 Вперёд 33 Направо 45]}\n```'
-        )
-        self.login_as(self.teacher)
-        response = self.upload(number='3')
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.data['latex'].startswith('\\zadacha{3}'))
-        self.assertNotIn('```', response.data['latex'])
-        self.assertEqual(response.data['warnings'], [])
-        self.assertEqual(response.data['ocr_text'], OCR_TEXT)
-        prompt = self.complete.call_args.args[0]
-        self.assertIn('\\zadacha{3}', prompt)
-        self.assertIn(OCR_TEXT, prompt)
+    def test_single_photo_and_docx_images_use_the_same_gemini_request(self):
+        from io import BytesIO
 
-    def test_warns_when_numbers_changed(self):
-        self.complete.return_value = '\\zadacha{1}\nПовтори 5 [Вперёд 33 Налево 13 Вперёд 33 Направо 45]'
+        source = '## Задание 27\n\nА | Б\n--- | ---\n1 | ' + r'$\frac{1}{2}$'
+        result = {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps({'tasks': [source]})}}]}
         self.login_as(self.teacher)
-        response = self.upload()
-        self.assertEqual(response.status_code, 200)
+        for key, count in (('image', 1), ('images', 2)):
+            with self.subTest(field=key):
+                files = [SimpleUploadedFile(f'task-{i}.png', png_bytes()) for i in range(count)]
+                with patch('api.gemini_latex.urlopen', return_value=BytesIO(json.dumps(result).encode())) as provider:
+                    response = self.upload(number='27', **{key: files})
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data['tasks'], [source])
+                self.assertIn(r'\zadacha{27}', response.data['latex'])
+                self.assertNotIn('ocr_text', response.data)
+                outbound = provider.call_args.args[0]
+                self.assertEqual(outbound.full_url, 'https://gemini.example.invalid/v1/chat/completions')
+                payload = json.loads(outbound.data)
+                self.assertEqual(payload['model'], 'gemini-2.5-flash')
+                images = [item['image_url']['url'] for item in payload['messages'][0]['content']
+                          if item['type'] == 'image_url']
+                self.assertEqual(len(images), count)
+                self.assertTrue(all(url.startswith('data:image/png;base64,') for url in images))
+
+    def test_gemini_figures_are_cropped_and_linked_to_the_corresponding_task(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from PIL import Image
+
+        self.login_as(self.teacher)
+        tasks = ['Условие без рисунка', 'Условие с рисунком\n\n[[FIGURE:2:250:0:750:500]]',
+                 'Неверная область\n\n[[FIGURE:3:0:0:1000:1000]]']
+        second = BytesIO()
+        Image.new('RGB', (40, 20), 'red').save(second, format='PNG')
+        with patch('api.gemini_latex.request_tasks', return_value=tasks):
+            response = self.upload(images=[SimpleUploadedFile('first.png', png_bytes()),
+                                           SimpleUploadedFile('second.png', second.getvalue())])
+
+        self.assertEqual(response.status_code, 200, response.data)
+        figure, = response.data['figures']
+        self.assertEqual(figure['task_index'], 1)
+        self.assertIn(f"![Рисунок]({figure['name']})", response.data['tasks'][1])
+        self.assertIn(figure['name'], response.data['latex'])
+        self.assertNotIn('[[FIGURE:', response.data['latex'])
         self.assertEqual(len(response.data['warnings']), 1)
-        self.assertIn('пропали 135', response.data['warnings'][0])
-        self.assertIn('появились 13', response.data['warnings'][0])
+        with Image.open(BytesIO(b64decode(figure['content']))) as crop:
+            self.assertEqual(crop.size, (20, 10))
+            self.assertGreater(crop.getpixel((0, 0))[0], 240)
+            self.assertLess(crop.getpixel((0, 0))[1], 10)
 
-    def test_adds_zadacha_if_model_forgot(self):
-        self.complete.return_value = 'Повтори 5 [Вперёд 33 Направо 135 Вперёд 33 Направо 45]'
-        self.login_as(self.teacher)
-        self.assertTrue(self.upload(number='2').data['latex'].startswith('\\zadacha{2}'))
+    def test_archive_counts_are_available_to_gemini_import(self):
+        from io import BytesIO
+        from zipfile import ZipFile
 
-    def test_rejects_non_image(self):
         self.login_as(self.teacher)
-        response = self.upload(name='task.pdf')
+        data = BytesIO()
+        with ZipFile(data, 'w') as archive:
+            archive.writestr('Materials/nested/one.TXT', 'x')
+            archive.writestr('Materials/nested/two.txt', 'x')
+            archive.writestr('Materials/nested/three.js', 'x')
+            archive.writestr('Other/nested/ignored.txt', 'x')
+        counts = self.upload(mode='archive', archive=SimpleUploadedFile('materials.zip', data.getvalue()))
+        self.assertEqual(counts.status_code, 200)
+        self.assertEqual(counts.data['counts']['materials'], {'.txt': 2, '.js': 1})
+        source = ('Сколько файлов с расширением .txt содержится в подкаталогах каталога Materials? '
+                  'В ответе укажите только число. Выполните задание, распаковав архив на своем компьютере. materials.zip')
+        with patch('api.gemini_latex.request_tasks', return_value=[source]):
+            result = self.upload(image=SimpleUploadedFile('task.png', png_bytes()),
+                                 archives=json.dumps([counts.data['counts']]))
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data['answers'], ['2'])
+        self.assertEqual(result.data['answer_sources'], ['solver'])
+
+    def test_retired_import_routes_do_not_reach_the_provider(self):
+        self.login_as(self.teacher)
+        with patch('api.gemini_latex.urlopen') as provider:
+            self.assertEqual(self.upload(mode='format', ocr='yandex', ocr_text='Текст').status_code, 400)
+            self.assertEqual(self.client.post('/api/paddle-ocr/').status_code, 404)
+        provider.assert_not_called()
+
+    @override_settings(A6API_KEY='')
+    def test_missing_gemini_key_reports_a_configuration_error(self):
+        self.login_as(self.teacher)
+        with patch('api.gemini_latex.urlopen') as provider:
+            response = self.upload(image=SimpleUploadedFile('task.png', png_bytes()))
         self.assertEqual(response.status_code, 400)
-        self.ocr.assert_not_called()
+        self.assertIn('Gemini', response.data['error'])
+        provider.assert_not_called()
 
-    def test_broken_image(self):
-        self.login_as(self.teacher)
-        image = SimpleUploadedFile('task.png', b'not an image', content_type='image/png')
-        response = self.client.post('/api/photo-latex/', {'image': image}, format='multipart')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('картинку', response.data['error'])
 
-    def test_no_text_on_photo(self):
-        self.ocr.return_value.stdout = b'  \n '
-        self.login_as(self.teacher)
-        response = self.upload()
-        self.assertEqual(response.status_code, 400)
-        self.complete.assert_not_called()
-
-    def test_dollar_from_ocr_becomes_s(self):
-        self.ocr.return_value.stdout = 'Запись Повтори К[Команда1 ...Команда$] — из $ команд'.encode()
-        self.complete.return_value = '\\zadacha{1}\nтекст'
-        self.login_as(self.teacher)
-        self.upload()
-        prompt = self.complete.call_args.args[0]
-        self.assertIn('Команда1 ...КомандаS] — из S команд', prompt)
-
-    def test_unwraps_russian_words_from_math(self):
-        from .photo_latex import unwrap_text_math
-        self.assertEqual(
-            unwrap_text_math('Повтори $k$[$Команда1$ Команда2$ \\ldots КомандаS$] из $S$'),
-            'Повтори $k$[Команда1 Команда2 ... КомандаS] из $S$',
-        )
-        # Настоящие формулы остаются формулами, даже с русскими индексами
-        for formula in ('$x^2 = 16$', '$V_{ср}$', '$a < b$'):
-            self.assertEqual(unwrap_text_math(formula), formula)
-
-    def test_warns_about_unclosed_formula(self):
-        self.complete.return_value = '\\zadacha{1}\nПовтори 5 [Вперёд 33 Направо 135 Вперёд 33 Направо 45] $n'
-        self.login_as(self.teacher)
-        warnings = self.upload().data['warnings']
-        self.assertEqual(len(warnings), 1)
-        self.assertIn('незакрытая формула', warnings[0])
-
-    @override_settings(GIGACHAT_AUTH_KEY='')
-    def test_disabled_without_key(self):
-        self.login_as(self.teacher)
-        response = self.upload()
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('ключа GigaChat', response.data['error'])
-
-    @override_settings(YANDEX_OCR_API_KEY='ocr-test-key')
     def test_docx_preserves_photo_order_and_ignores_external_links(self):
         from base64 import b64decode
         from io import BytesIO
@@ -1433,66 +1472,6 @@ class PhotoLatexTests(AuthTestCase):
                 sizes.append(image.size)
         self.assertEqual(sizes, [(80, 20), (40, 20)])
 
-    @override_settings(YANDEX_OCR_API_KEY='ocr-test-key')
-    def test_yandex_photo_becomes_separate_tasks(self):
-        from base64 import b64decode
-        from io import BytesIO
-        from unittest.mock import patch
-
-        text = 'Найдите сумму 12 и 15. Вычислите произведение 8 и 9. Найдите значение в приложенном файле.'
-        self.complete.return_value = '```json\n' + json.dumps({'tasks': [
-            {'latex': 'Найдите сумму $12$ и $15$.', 'answer': '27'},
-            {'latex': 'Вычислите произведение $8$ и $9$.', 'answer': '72'},
-            {'latex': 'Найдите значение в приложенном файле.', 'answer': None},
-        ]}, ensure_ascii=False) + '\n```'
-        body = json.dumps({'result': {'textAnnotation': {'fullText': text}}}).encode()
-        self.login_as(self.teacher)
-        with patch('api.photo_latex.urlrequest.urlopen', return_value=BytesIO(body)) as yandex:
-            response = self.upload(ocr='yandex')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['tasks'], [
-            'Найдите сумму $12$ и $15$.',
-            'Вычислите произведение $8$ и $9$.',
-            'Найдите значение в приложенном файле.',
-        ])
-        self.assertEqual(response.data['answers'], ['27', '72', None])
-        self.assertEqual(response.data['answer_sources'], ['gigachat', 'gigachat', None])
-        self.assertEqual(response.data['warnings'], [])
-        self.assertEqual(self.complete.call_args.args[0], text)
-        self.assertIn('реши', self.complete.call_args.kwargs['system'])
-        request = yandex.call_args.args[0]
-        self.assertEqual(request.get_header('Authorization'), 'Api-Key ocr-test-key')
-        self.assertTrue(b64decode(json.loads(request.data)['content']).startswith(b'\xff\xd8'))
-        self.ocr.assert_not_called()
-
-    def test_docx_discards_tasks_invented_from_a_book_cover(self):
-        from .photo_latex import read_docx_tasks
-
-        self.complete.return_value = json.dumps({'tasks': [
-            {'latex': 'На плоскости заданы две точки. Найдите координаты середины отрезка.', 'answer': '2 3'},
-        ]})
-        tasks, answers, warnings = read_docx_tasks('Александр Пушкин\nКапитанская дочка')
-        self.assertEqual((tasks, answers), ([], []))
-        self.assertTrue(warnings)
-
-    def test_docx_keeps_leading_zeros_and_skips_changed_conditions_for_answer(self):
-        from .photo_latex import photo_to_latex
-
-        self.complete.return_value = json.dumps({'tasks': [
-            {'latex': 'Запишите число $7$ как пятиразрядный двоичный код.', 'answer': '00111'},
-        ]})
-        upload = SimpleUploadedFile('task.png', png_bytes(), content_type='image/png')
-        with patch('api.photo_latex.run_yandex_ocr', return_value='Запишите число 7 как пятиразрядный двоичный код.'):
-            self.assertEqual(photo_to_latex(upload, use_yandex=True)['answers'], ['00111'])
-
-        upload.seek(0)
-        with patch('api.photo_latex.run_yandex_ocr', return_value=(
-            'Запишите число 6 как пятиразрядный двоичный код по условию из соседней строки.'
-        )):
-            result = photo_to_latex(upload, use_yandex=True)
-        self.assertEqual(result['answers'], [None])
-        self.assertIn('Предложенные ответы не добавлены', result['warnings'][-1])
-
     def test_solver_reuses_a_hash_for_new_values_and_keeps_all_constraints(self):
         from .ege_solvers import SOLVERS_BY_HASH, solve_task
 
@@ -1505,33 +1484,6 @@ class PhotoLatexTests(AuthTestCase):
         self.assertEqual(solve_task('Сколько бит нужно для кодирования одного из 257 значений?').answer, '9')
         self.assertIsNone(solve_task('Сколько чисел от 100 до 999 делятся на 7 и имеют разные цифры?'))
         self.assertIsNone(solve_task('Запишите число 256 в виде 8-разрядного двоичного кода.'))
-
-    @override_settings(GIGACHAT_AUTH_KEY='')
-    def test_numbered_docx_recognized_by_solver_never_calls_gigachat(self):
-        text = 'Задача 12\nНайдите сумму 12 и 15.\n\nЗадача 13\nЗапишите число 7 как пятиразрядный двоичный код.'
-        self.login_as(self.teacher)
-        with patch('api.photo_latex.run_yandex_ocr', return_value=text):
-            response = self.upload(ocr='yandex', number='4')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['answers'], ['27', '00111'])
-        self.assertEqual(response.data['answer_sources'], ['solver', 'solver'])
-        self.assertEqual(response.data['warnings'], [])
-        self.assertIn('\\zadacha{4}\n\nНайдите сумму $12$ и $15$.', response.data['latex'])
-        self.complete.assert_not_called()
-
-    def test_mixed_docx_uses_solver_for_matching_ocr_task(self):
-        text = 'Задача 12\nНайдите сумму 12 и 15.\nЗадача 13\nНайдите значение в приложенном файле.'
-        self.complete.return_value = json.dumps({'tasks': [
-            {'latex': 'Найдите сумму $12$ и $15$.', 'answer': '999'},
-            {'latex': 'Найдите значение в приложенном файле.', 'answer': None},
-        ]})
-        self.login_as(self.teacher)
-        with patch('api.photo_latex.run_yandex_ocr', return_value=text):
-            response = self.upload(ocr='yandex')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['answers'], ['27', None])
-        self.assertEqual(response.data['answer_sources'], ['solver', None])
-        self.complete.assert_called_once()
 
     def test_docx_groups_images_after_a_numbered_word_paragraph(self):
         from xml.etree import ElementTree
@@ -1550,85 +1502,6 @@ class PhotoLatexTests(AuthTestCase):
         self.assertEqual(photo_groups(document, {'cover', 'code', 'question', 'next'}), [
             (None, ['cover']), (11, ['code', 'question']), (12, ['next']),
         ])
-
-    def test_grouped_python_code_uses_input_pairs_and_no_gigachat(self):
-        text = (
-            's = int(input())\n= int(input())\nif s > 4 and t < 2:\nprint("YES")\nelse:\nprint("NO")\n\n'
-            'Было проведено 3 запуска программы, при которых в качестве значений переменных s и t '
-            'вводились следующие пары\nчисел:\n(5, 1); (8, 2); (0, 3).\n'
-            'Сколько было запусков, при которых программа напечатала «YES»?'
-        )
-        self.login_as(self.teacher)
-        response = self.client.post('/api/photo-latex/', {'ocr': 'yandex', 'mode': 'format', 'ocr_text': text}, format='multipart')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['answers'], ['1'])
-        self.assertEqual(response.data['answer_sources'], ['solver'])
-        self.assertIn('t = int(input())', response.data['latex'])
-        self.assertIn('    print("YES")', response.data['latex'])
-        self.complete.assert_not_called()
-
-    def test_archive_counts_only_files_in_subdirectories(self):
-        from io import BytesIO
-        from zipfile import ZipFile
-
-        data = BytesIO()
-        with ZipFile(data, 'w') as archive:
-            archive.writestr('Materials/ignored.txt', 'x')
-            archive.writestr('Materials/nested/one.TXT', 'x')
-            archive.writestr('Materials/nested/two.txt', 'x')
-            archive.writestr('Materials/nested/three.js', 'x')
-            archive.writestr('Other/nested/ignored.txt', 'x')
-        self.login_as(self.teacher)
-        response = self.client.post('/api/photo-latex/', {
-            'ocr': 'yandex', 'mode': 'archive', 'archive': SimpleUploadedFile('materials.zip', data.getvalue()),
-        }, format='multipart')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['counts']['materials'], {'.txt': 2, '.js': 1})
-        text = ('Сколько файлов с расширением .txt содержится в подкаталогах каталога Materials? '
-                'В ответе укажите только число. Выполните задание, распаковав архив на своем компьютере. materials.zip')
-        response = self.client.post('/api/photo-latex/', {
-            'ocr': 'yandex', 'mode': 'format', 'ocr_text': text, 'archives': json.dumps([response.data['counts']]),
-        }, format='multipart')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['answers'], ['2'])
-        self.complete.assert_not_called()
-
-    def test_road_solver_uses_table_cells_and_checks_symmetry(self):
-        from io import BytesIO
-        from PIL import Image
-        from .oge_tables import match_road_table, solve_road_table
-
-        matrix = [['', 'A', 'B', 'C'], ['A', '', '2', '8'], ['B', '2', '', '3'], ['C', '8', '3', '']]
-        table = {'rowCount': 4, 'columnCount': 4, 'cells': [
-            {'rowIndex': row, 'columnIndex': col, 'text': value}
-            for row, values in enumerate(matrix) for col, value in enumerate(values)
-        ]}
-        image = BytesIO()
-        Image.new('L', (100, 100), 'white').save(image, format='JPEG')
-        match = match_road_table('Между населенными пунктами A, B, C построены дороги, протяженность которых приведена '
-                                 'в таблице. Определите длину кратчайшего пути между пунктами A и C. '
-                                 'Передвигаться можно только по дорогам, указанным в таблице.')
-        latex, answer = solve_road_table(match, {'tables': [table]}, image.getvalue())
-        self.assertEqual(answer, '5')
-        self.assertIn('\\begin{tabular}', latex)
-        table['cells'][4 * 3 + 1]['text'] = '9'
-        self.assertIsNone(solve_road_table(match, {'tables': [table]}, image.getvalue()))
-
-    def test_paddle_job_is_scoped_to_the_teacher_who_uploaded_it(self):
-        from django.core import signing
-
-        self.login_as(self.teacher)
-        image = SimpleUploadedFile('task.png', png_bytes(), content_type='image/png')
-        with patch('api.paddle_ocr.submit_image', return_value='provider-id'):
-            created = self.client.post('/api/paddle-ocr/', {'image': image}, format='multipart')
-        self.assertEqual(created.status_code, 200)
-        with patch('api.paddle_ocr.poll_job', return_value={'state': 'done', 'ocr_text': 'Задача'}) as poll:
-            status_response = self.client.get('/api/paddle-ocr/', {'job': created.data['job']})
-            self.assertEqual(status_response.data['ocr_text'], 'Задача')
-            poll.assert_called_once_with('provider-id')
-            alien = signing.dumps([self.anna.pk, 'other-job'], salt='paddle-ocr')
-            self.assertEqual(self.client.get('/api/paddle-ocr/', {'job': alien}).status_code, 403)
-            self.assertEqual(poll.call_count, 1)
 
 
 class UpdatesTests(AuthTestCase):
@@ -1891,10 +1764,10 @@ class TikzFiguresTests(AuthTestCase):
         self.assertGreater(DataVersion.current(), before)
 
     def test_tex_gets_no_secrets_from_environment(self):
-        with patch.dict(os.environ, {'GIGACHAT_KEY': 'secret'}), patch('api.tikz.subprocess.run') as run:
+        with patch.dict(os.environ, {'A6API_KEY': 'secret'}), patch('api.tikz.subprocess.run') as run:
             tikz_run(['xelatex'], '.')
         env = run.call_args.kwargs['env']
-        self.assertNotIn('GIGACHAT_KEY', env)
+        self.assertNotIn('A6API_KEY', env)
         self.assertEqual((env['openin_any'], env['shell_escape']), ('p', 'f'))
 
     def test_too_long_figure_is_rejected(self):

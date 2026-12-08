@@ -7,8 +7,9 @@ from urllib.parse import unquote
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipCompressionError
+from PIL import Image
 
-from .photo_latex import PhotoLatexError, prepare_image
+from .gemini_latex import PhotoLatexError, prepare_image
 
 
 MAX_XML_BYTES = 4 * 1024 * 1024
@@ -109,14 +110,21 @@ def extract_docx_photos(uploaded):
                     if not path.startswith('word/media/'):
                         raise PhotoLatexError('Изображение находится вне части word/media')
                     data = read_part(archive, path, MAX_IMAGE_BYTES)
-                    jpeg = prepare_image(io.BytesIO(data), 'JPEG')
-                except (KeyError, PhotoLatexError):
+                    with Image.open(io.BytesIO(data)) as original:
+                        fmt = original.format
+                        original.verify()
+                    if fmt in ('PNG', 'JPEG') and len(data) <= 10 * 1024 * 1024:
+                        mime = 'image/png' if fmt == 'PNG' else 'image/jpeg'
+                    else:
+                        data = prepare_image(io.BytesIO(data), 'JPEG')
+                        mime = 'image/jpeg'
+                except (KeyError, PhotoLatexError, OSError, SyntaxError, Image.DecompressionBombError):
                     warnings.append(f'Фото {index} пропущено: не удалось открыть изображение из DOCX')
                     continue
-                total_bytes += len(jpeg)
+                total_bytes += len(data)
                 if total_bytes > MAX_RESULT_BYTES:
                     raise PhotoLatexError('Фотографии из DOCX слишком большие для одного импорта')
-                photos.append({'index': index, 'content': base64.b64encode(jpeg).decode('ascii')})
+                photos.append({'index': index, 'mime': mime, 'content': base64.b64encode(data).decode('ascii')})
     except (BadZipFile, KeyError, ElementTree.ParseError, OSError, RuntimeError, ZipCompressionError) as error:
         raise PhotoLatexError('Не удалось прочитать DOCX. Откройте его в Word и сохраните заново.') from error
 

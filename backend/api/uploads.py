@@ -17,7 +17,7 @@ ALLOWED_EXTENSIONS = {
     'pdf', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md',
     'ppt', 'pptx', 'odp', 'xls', 'xlsx', 'ods', 'csv',
     # изображения (фото тетради и т.п.)
-    'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp',
+    'jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'heic', 'heif', 'bmp',
     # архивы
     'zip', 'rar', '7z',
     # код
