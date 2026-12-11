@@ -107,3 +107,21 @@ test('new web tasks preserve source numbers, Markdown structure and literal perc
   assert.match(html, /<ol[^>]*start="3"/)
   assert.match(html, /Первый пункт.*Второй пункт/)
 })
+
+test('imported PGFPlots is rendered as SVG beside Markdown text, never as a photo attachment', () => {
+  const graph = String.raw`\begin{tikzpicture}
+\begin{axis}[axis lines=middle,xlabel=$x$,ylabel=$y$]
+\addplot[domain=-2:2,samples=50] {x^2};
+\end{axis}
+\end{tikzpicture}`
+  const source = '## Задание 1\n\nГрафик функции\n\n' + graph
+  const doc = parseLatex(source)
+  const figure = doc.blocks.find(block => block.t === 'figure')
+  assert.equal(figure.source, graph.replace(/\s+/g, ' ').trim())
+  assert.deepEqual(doc.images, [])
+  const html = renderToStaticMarkup(createElement(FiguresContext, {
+    value: [{ source: figure.source, status: 'ok', url: '/media/tikz/graph.svg?s=test' }],
+  }, createElement(LatexDocument, { source })))
+  assert.match(html, /src="\/media\/tikz\/graph\.svg\?s=test"/)
+  assert.doesNotMatch(html, /\.jpe?g/)
+})

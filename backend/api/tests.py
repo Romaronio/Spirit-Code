@@ -6,8 +6,10 @@ import os
 import shutil
 import tempfile
 from datetime import timedelta
+from unittest import skipUnless
 from unittest.mock import patch
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -1365,31 +1367,112 @@ class GeminiImportTests(AuthTestCase):
                 self.assertEqual(len(images), count)
                 self.assertTrue(all(url.startswith('data:image/png;base64,') for url in images))
 
-    def test_gemini_figures_are_cropped_and_linked_to_the_corresponding_task(self):
-        from base64 import b64decode
-        from io import BytesIO
-        from PIL import Image
-
+    def test_gemini_import_keeps_tikz_and_pgfplots_as_vector_source(self):
+        graph = r"""\begin{tikzpicture}
+\begin{axis}[axis lines=middle,xlabel=$x$,ylabel=$y$]
+\addplot[domain=-2:2,samples=50] {x^2};
+\end{axis}
+\end{tikzpicture}"""
+        diagram = r"""\begin{tikzpicture}
+\node[circle,draw] (a) at (0,0) {А};
+\node[circle,draw] (b) at (2,0) {Б};
+\draw[->] (a) -- (b);
+\end{tikzpicture}"""
+        tasks = ['График функции\n\n' + graph, 'Схема\n\n' + diagram]
         self.login_as(self.teacher)
-        tasks = ['Условие без рисунка', 'Условие с рисунком\n\n[[FIGURE:2:250:0:750:500]]',
-                 'Неверная область\n\n[[FIGURE:3:0:0:1000:1000]]']
-        second = BytesIO()
-        Image.new('RGB', (40, 20), 'red').save(second, format='PNG')
         with patch('api.gemini_latex.request_tasks', return_value=tasks):
             response = self.upload(images=[SimpleUploadedFile('first.png', png_bytes()),
-                                           SimpleUploadedFile('second.png', second.getvalue())])
+                                           SimpleUploadedFile('second.png', png_bytes())])
 
         self.assertEqual(response.status_code, 200, response.data)
-        figure, = response.data['figures']
-        self.assertEqual(figure['task_index'], 1)
-        self.assertIn(f"![Рисунок]({figure['name']})", response.data['tasks'][1])
-        self.assertIn(figure['name'], response.data['latex'])
-        self.assertNotIn('[[FIGURE:', response.data['latex'])
-        self.assertEqual(len(response.data['warnings']), 1)
-        with Image.open(BytesIO(b64decode(figure['content']))) as crop:
-            self.assertEqual(crop.size, (20, 10))
-            self.assertGreater(crop.getpixel((0, 0))[0], 240)
-            self.assertLess(crop.getpixel((0, 0))[1], 10)
+        self.assertEqual(response.data['tasks'], tasks)
+        self.assertEqual(response.data['figures'], [])
+        self.assertEqual(response.data['warnings'], [])
+        self.assertEqual(response.data['answers'], [None, None])
+        self.assertEqual(extract_figures(response.data['latex']), extract_figures(graph + '\n' + diagram))
+        # Saving imported source uses the existing background SVG renderer.
+        lesson = Assignment.objects.create(title='Графики', subject='Математика',
+                                           numbered_tasks=[{'number': i, 'latex': body}
+                                                           for i, body in enumerate(tasks, 1)])
+        self.assertEqual(TikzFigure.objects.filter(status=TikzFigure.PENDING).count(), 2)
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            with patch('api.tikz.compile_svg', return_value=b'<svg/>') as compile_figure:
+                render_pending()
+                figures = self.client.get(f'/api/assignments/{lesson.pk}/').data['figures']
+                self.assertEqual(self.client.get(f'/api/assignments/{lesson.pk}/').data['figures'], figures)
+                self.assertEqual(compile_figure.call_count, 2)
+            self.assertEqual(len(figures), 2)
+            self.assertTrue(all('.svg' in figure['url'] for figure in figures))
+
+    @skipUnless(shutil.which('xelatex') and shutil.which('pdftocairo'), 'requires XeLaTeX and pdftocairo')
+    def test_imported_drawings_compile_to_vector_svg(self):
+        examples = {
+            'function': r'\begin{axis}[axis lines=middle,xlabel=$x$,ylabel=$y$]'
+                        r'\addplot[domain=-2:2] {x^2};\end{axis}',
+            'geometry': r'\draw (0,0) node[below]{A} -- (3,0) node[below]{B} -- '
+                        r'(1,2) node[above]{C} -- cycle;',
+            'graph': r'\node[circle,draw] (a) at (0,0) {А};'
+                     r'\node[circle,draw] (b) at (2,1) {Б};\draw[->] (a) -- (b);',
+        }
+        self.login_as(self.teacher)
+        tasks = [r'\begin{tikzpicture}' + drawing + r'\end{tikzpicture}' for drawing in examples.values()]
+        with patch('api.gemini_latex.request_tasks', return_value=tasks):
+            response = self.upload(image=SimpleUploadedFile('task.png', png_bytes()))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['warnings'], [])
+        sources = extract_figures(response.data['latex'])
+        self.assertEqual(sources, tasks)
+        for name, source in zip(examples, sources):
+            with self.subTest(drawing=name):
+                svg = ElementTree.fromstring(compile_svg(source))
+                self.assertEqual(svg.tag, '{http://www.w3.org/2000/svg}svg')
+                self.assertTrue(svg.findall('.//{http://www.w3.org/2000/svg}path'))
+                self.assertFalse(svg.findall('.//{http://www.w3.org/2000/svg}image'))
+
+    def test_gemini_does_not_fall_back_to_raster_for_unavailable_figures(self):
+        self.login_as(self.teacher)
+        tasks = ['Условие\n[[FIGURE:1:250:0:750:500]]',
+                 'Фото\n[[FIGURE_UNAVAILABLE]]',
+                 'График\n![Рисунок](graph.jpg)',
+                 r'Схема \includegraphics[width=2cm]{graph.png}']
+        with patch('api.gemini_latex.request_tasks', return_value=tasks):
+            response = self.upload(image=SimpleUploadedFile('task.png', png_bytes()))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['figures'], [])
+        self.assertEqual(len(response.data['warnings']), 4)
+        self.assertEqual(len(response.data['tasks']), 4)
+        self.assertNotIn('[[FIGURE', response.data['latex'])
+        self.assertNotIn('graph.jpg', response.data['latex'])
+        self.assertNotIn('graph.png', response.data['latex'])
+
+    def test_gemini_unwraps_fenced_tikz_source(self):
+        self.login_as(self.teacher)
+        graph = r'\begin{tikzpicture}\draw (0,0) -- (1,1);\end{tikzpicture}'
+        with patch('api.gemini_latex.request_tasks', return_value=['График\n\n```latex\n' + graph + '\n```']):
+            response = self.upload(image=SimpleUploadedFile('task.png', png_bytes()))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['tasks'], ['График\n\n' + graph])
+        self.assertEqual(response.data['warnings'], [])
+
+    def test_gemini_rejects_file_commands_in_generated_figures(self):
+        self.login_as(self.teacher)
+        invalid = [r'\node {\input{secret}};', r'\begin{axis}\addplot {x};',
+                   r'\node {A;', r'\draw[every node/ .code={}] (0,0) -- (1,1);']
+        tasks = [r'\begin{tikzpicture}' + drawing + r'\end{tikzpicture}' for drawing in invalid]
+        with patch('api.gemini_latex.request_tasks', return_value=tasks):
+            response = self.upload(image=SimpleUploadedFile('task.png', png_bytes()))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['figures'], [])
+        self.assertEqual(len(response.data['warnings']), len(invalid))
+        self.assertEqual(extract_figures(response.data['latex']), [])
+        self.assertNotIn(r'\input', response.data['latex'])
+
+    def test_gemini_reports_incomplete_tikz_instead_of_importing_it(self):
+        self.login_as(self.teacher)
+        with patch('api.gemini_latex.request_tasks', return_value=[r'\begin{tikzpicture}\draw (0,0);']):
+            response = self.upload(image=SimpleUploadedFile('task.png', png_bytes()))
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('TikZ', response.data['error'])
 
     def test_archive_counts_are_available_to_gemini_import(self):
         from io import BytesIO
@@ -1471,6 +1554,17 @@ class GeminiImportTests(AuthTestCase):
             with Image.open(BytesIO(b64decode(photo['content']))) as image:
                 sizes.append(image.size)
         self.assertEqual(sizes, [(80, 20), (40, 20)])
+        images = [SimpleUploadedFile(f'photo-{photo["index"]}.png', b64decode(photo['content']))
+                  for photo in response.data['photos']]
+        graph = (r'\begin{tikzpicture}\begin{axis}[xtick=\empty,ytick=\empty]'
+                 r'\addplot coordinates {(0,0) (1,1) (2,4)};\end{axis}\end{tikzpicture}')
+        with patch('api.gemini_latex.request_tasks', return_value=[graph]) as gemini:
+            converted = self.upload(images=images)
+        self.assertEqual(converted.status_code, 200, converted.data)
+        self.assertEqual(len(gemini.call_args.args[0]), 2)
+        self.assertEqual(extract_figures(converted.data['latex']), [graph])
+        self.assertEqual(converted.data['figures'], [])
+        self.assertEqual(converted.data['warnings'], [])
 
     def test_solver_reuses_a_hash_for_new_values_and_keeps_all_constraints(self):
         from .ege_solvers import SOLVERS_BY_HASH, solve_task
@@ -1486,7 +1580,6 @@ class GeminiImportTests(AuthTestCase):
         self.assertIsNone(solve_task('Запишите число 256 в виде 8-разрядного двоичного кода.'))
 
     def test_docx_groups_images_after_a_numbered_word_paragraph(self):
-        from xml.etree import ElementTree
         from .docx_photos import photo_groups
 
         document = ElementTree.fromstring('''
