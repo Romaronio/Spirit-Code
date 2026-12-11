@@ -1362,6 +1362,7 @@ class GeminiImportTests(AuthTestCase):
                 self.assertEqual(outbound.full_url, 'https://gemini.example.invalid/v1/chat/completions')
                 payload = json.loads(outbound.data)
                 self.assertEqual(payload['model'], 'gemini-2.5-flash')
+                self.assertEqual(payload['response_format'], {'type': 'json_object'})
                 images = [item['image_url']['url'] for item in payload['messages'][0]['content']
                           if item['type'] == 'image_url']
                 self.assertEqual(len(images), count)
